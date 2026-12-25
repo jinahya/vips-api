@@ -36,9 +36,14 @@ project, `lopcode/vips-ffm`.
 * Versions: Java release 25; Spring Framework *7.1.1* (`spring-framework-bom`); Spring Boot *4.2.1*
   (`spring-boot-dependencies`), which is built on Framework 7.1.1. Keep the two properties in step when upgrading.
   vips-ffm *1.11.2*.
-* Main dependencies: `org.springframework:spring-webmvc` and `com.lopcode.vips-ffm:vips-ffm-core`, nothing else.
-  Spring itself brings in `micrometer-observation`, `commons-logging` and `jspecify`.
-* Test dependencies: `spring-boot-starter-webmvc`, `spring-boot-starter-test`, `spring-boot-starter-webmvc-test`.
+* Main dependencies: `org.springframework:spring-webmvc` (D6), `spring-context` and `com.lopcode.vips-ffm:vips-ffm-core`, nothing else.
+  Spring itself brings in `reactor-core`, `micrometer-observation`, `commons-logging` and `jspecify`.
+* Lombok *1.18.48* (`provided`, compile time only), wired into `maven-compiler-plugin` as an
+  `annotationProcessorPaths` entry, because JDK 23+ no longer runs processors found on the class path by default.
+* `jakarta.validation-api` *3.1.1* (`provided`): the module carries constraint annotations only; the host application
+  brings the API and a provider (e.g. `spring-boot-starter-validation`) at run time.
+* Test dependencies: `spring-boot-starter-webmvc`, `spring-boot-starter-validation`, `spring-boot-starter-test`,
+  `spring-boot-starter-webmvc-test`. The test host enables virtual threads (`src/test/resources/application.properties`).
 * maven-enforcer rules: Maven 3.9+, Java 25+; banned `app.photofox.vips-ffm` (D1) and `io.github.ghosthack` (D2);
   `org.springframework.boot` allowed in *test scope only* (D5). The last rule was checked: adding `spring-boot` as a
   compile dependency fails the build.
@@ -70,7 +75,6 @@ The discussion moved through these steps. The next session should pick up at the
 
 . Settle the user's view of the web API (<<web-views>>): curated endpoints, a generic operation gateway, or something
   else.
-. Decide whether main depends on `spring-webmvc` or only `spring-context` + `spring-web` (D6 is provisional).
 . Agree the module API: input types, operation set, API style (records or fluent builder), output.
 . Only then add main classes: properties and setup (`EnvironmentPostProcessor` for library paths), lifecycle, a
   `VipsTemplate`-style executor with a concurrency limit, operations, and web-layer support.
@@ -697,13 +701,12 @@ Superseded by <<status>> (next steps). The earlier Gradle multi-project plan was
 | D3 | Build: a single Maven module, `io.github.jinahya:vips-api`, base package `io.github.jinahya.vips.api`. Remote `git@github.com:jinahya/vips-api.git`, branch `main`. | 2026-12-25
 | D4 | No Java classes in `src/main` until the module API is agreed. | 2026-12-25
 | D5 | Main depends on Spring Framework artifacts (plus vips-ffm) only. Spring Boot is for testing only; the `@SpringBootApplication` class lives in `src/test/java`. Enforced by maven-enforcer. | 2026-12-25
-| D6 | _Provisional:_ the Spring artifact is `spring-webmvc`, following the advice to prefer MVC over WebFlux for blocking native work. Could narrow to `spring-context` + `spring-web`. | 2026-12-25
+| D6 | The web stack is *Spring MVC*: main depends on `spring-webmvc`; hosts are expected to run on virtual threads (`spring.threads.virtual.enabled=true`). Request bodies are taken as the request's `InputStream`; the core (`ImageService`) is blocking and stack-neutral. WebFlux was tried and reverted: vips work is blocking native code confined to one thread, so WebFlux only added offloading and `DataBuffer` release obligations. A WebFlux adapter can be added later if a reactive host needs one (bridge with `DataBufferUtils.subscriberInputStream` on `boundedElastic()`). | 2026-12-25
 |===
 
 == Open questions
 
 * *The user's view of the web application* (<<web-views>>): pending; ask first.
-* Main dependency: `spring-webmvc` or only `spring-context` + `spring-web` (D6)?
 * Module API: which input types (bytes, `Path`, `InputStream`, `Resource`, S3)? Which operations in the first version?
   Operation records or a fluent builder?
 * Which libvips version must production support? That decides between distribution packages (8.15 on Ubuntu 24.04; HEIC
