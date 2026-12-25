@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotNull;
 import org.springframework.validation.annotation.Validated;
 
 import java.io.IOException;
+import java.util.Optional;
 
 /**
  * A service for images.
@@ -20,12 +21,23 @@ import java.io.IOException;
 public interface ImageService {
 
     /**
-     * Creates an image from the specified source.
+     * Creates an image from the specified content.
      *
-     * @param source the source of the image; its content is read, but not closed, by this method.
+     * @param content the content of the image; its stream is read, but not closed, by this method.
      * @return the identifier of the created image.
      * @throws IOException if an I/O error occurs.
      */
-    @NotBlank
-    String create(@Valid @NotNull ImageSource source) throws IOException;
+    String create(@Valid @NotNull ImageContent content) throws IOException;
+
+    /**
+     * Reads the image identified by the specified identifier.
+     * <p>
+     * The stream of the returned content is open: the caller must close it. It must not depend on anything confined to
+     * this call (e.g. a vips-ffm arena).
+     *
+     * @param id the identifier of the image.
+     * @return an optional of the content of the image; empty when no image is identified by {@code id}.
+     * @throws IOException if an I/O error occurs.
+     */
+    Optional<ImageContent> read(@NotBlank String id) throws IOException;
 }

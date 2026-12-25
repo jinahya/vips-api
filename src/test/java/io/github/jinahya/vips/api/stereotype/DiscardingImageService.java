@@ -4,17 +4,23 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
- * A test-only {@link ImageService} that reads and discards the content, so the test host can start.
+ * A test-only {@link ImageService} that reads and discards the content, and finds nothing, so the test host can start.
  */
 @Component
 class DiscardingImageService implements ImageService {
 
     @Override
-    public String create(final ImageSource source) throws IOException {
-        source.content().transferTo(OutputStream.nullOutputStream());
+    public String create(final ImageContent content) throws IOException {
+        content.content().transferTo(OutputStream.nullOutputStream());
         return UUID.randomUUID().toString();
+    }
+
+    @Override
+    public Optional<ImageContent> read(final String id) {
+        return Optional.empty();
     }
 }
