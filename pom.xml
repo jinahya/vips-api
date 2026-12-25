@@ -26,6 +26,8 @@
     <lombok-mapstruct-binding.version>0.2.0</lombok-mapstruct-binding.version>
     <!-- same version spring-boot 4.2.1 manages, so the module and a boot host agree -->
     <jakarta-validation.version>3.1.1</jakarta-validation.version>
+    <!-- same version spring-boot 4.2.1 manages -->
+    <slf4j.version>2.0.20</slf4j.version>
   </properties>
 
   <dependencyManagement>
@@ -64,6 +66,12 @@
       <groupId>com.lopcode.vips-ffm</groupId>
       <artifactId>vips-ffm-core</artifactId>
       <version>${vips-ffm.version}</version>
+    </dependency>
+    <!-- logging facade (D5): the host picks the binding (spring-boot brings logback) -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>${slf4j.version}</version>
     </dependency>
     <!-- compile-time only; not a runtime dependency of the module -->
     <dependency>

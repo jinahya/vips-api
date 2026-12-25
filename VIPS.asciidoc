@@ -36,7 +36,8 @@ project, `lopcode/vips-ffm`.
 * Versions: Java release 25; Spring Framework *7.1.1* (`spring-framework-bom`); Spring Boot *4.2.1*
   (`spring-boot-dependencies`), which is built on Framework 7.1.1. Keep the two properties in step when upgrading.
   vips-ffm *1.11.2*.
-* Main dependencies: `org.springframework:spring-webmvc` (D6), `spring-context` and `com.lopcode.vips-ffm:vips-ffm-core`, nothing else.
+* Main dependencies: `org.springframework:spring-webmvc` (D6), `spring-context`, `com.lopcode.vips-ffm:vips-ffm-core` and
+  `org.slf4j:slf4j-api` *2.0.20* (D5), nothing else.
   Spring itself brings in `reactor-core`, `micrometer-observation`, `commons-logging` and `jspecify`.
 * Lombok *1.18.48* (`provided`, compile time only), wired into `maven-compiler-plugin` as an
   `annotationProcessorPaths` entry, because JDK 23+ no longer runs processors found on the class path by default.
@@ -700,7 +701,7 @@ Superseded by <<status>> (next steps). The earlier Gradle multi-project plan was
 | D2 | The module depends *only* on `vips-ffm-core`. It bundles no native libraries (libvips, glib, gobject, or codec libraries) and pulls in no artifact that does. The application or its runtime environment (OS package, Docker image, Homebrew) provides libvips. The module documents the requirement, fails fast with a clear message when libvips cannot be loaded, and offers the `vipsffm.libpath.*` overrides as properties. | 2026-12-25
 | D3 | Build: a single Maven module, `io.github.jinahya:vips-api`, base package `io.github.jinahya.vips.api`. Remote `git@github.com:jinahya/vips-api.git`, branch `main`. | 2026-12-25
 | D4 | No Java classes in `src/main` until the module API is agreed. | 2026-12-25
-| D5 | Main depends on Spring Framework artifacts (plus vips-ffm) only. Spring Boot is for testing only; the `@SpringBootApplication` class lives in `src/test/java`. Enforced by maven-enforcer. | 2026-12-25
+| D5 | Main depends on Spring Framework artifacts (plus vips-ffm) only. _Amended:_ `slf4j-api` is also allowed, as the logging facade (Lombok's `@Slf4j`); the host supplies the binding. Spring Boot is for testing only; the `@SpringBootApplication` class lives in `src/test/java`. Enforced by maven-enforcer. | 2026-12-25
 | D6 | The web stack is *Spring MVC*: main depends on `spring-webmvc`; hosts are expected to run on virtual threads (`spring.threads.virtual.enabled=true`). Request bodies are taken as the request's `InputStream`; the core (`ImageService`) is blocking and stack-neutral. WebFlux was tried and reverted: vips work is blocking native code confined to one thread, so WebFlux only added offloading and `DataBuffer` release obligations. A WebFlux adapter can be added later if a reactive host needs one (bridge with `DataBufferUtils.subscriberInputStream` on `boundedElastic()`). | 2026-12-25
 |===
 

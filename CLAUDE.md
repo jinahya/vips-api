@@ -24,7 +24,8 @@ The project is at the design stage: `VIPS.asciidoc` holds the analysis, the targ
 
 - **D4: no classes in `src/main/java` until the module API is agreed with the user.** The user's view of the web API
   (curated endpoints vs. generic operation gateway, etc.) is still an open question: ask before writing main code.
-- **D5: main scope depends only on Spring Framework artifacts plus `vips-ffm-core`.** Spring Boot is test-scope only;
+- **D5: main scope depends only on Spring Framework artifacts plus `vips-ffm-core` and `slf4j-api`** (the facade only;
+  never a binding such as logback). Spring Boot is test-scope only;
   the `@SpringBootApplication` host lives in `src/test/java`. maven-enforcer fails the build otherwise.
 - **D1:** use `com.lopcode.vips-ffm:vips-ffm-core`; `app.photofox.vips-ffm` (relocated old group) is banned.
 - **D2:** bundle no native libraries (`io.github.ghosthack` banned). libvips comes from the runtime environment.
