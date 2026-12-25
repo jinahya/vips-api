@@ -32,7 +32,8 @@ public interface ImageService {
     /**
      * Reads the image identified by the specified identifier.
      * <p>
-     * The stream of the returned content is open: the caller must close it. It must not depend on anything confined to
+     * The type of the returned content is the detected (stored) type, never {@code null}. The stream of the returned
+     * content is open: the caller must close it. It must not depend on anything confined to
      * this call (e.g. a vips-ffm arena).
      *
      * @param id the identifier of the image.
@@ -40,4 +41,23 @@ public interface ImageService {
      * @throws IOException if an I/O error occurs.
      */
     Optional<ImageContent> read(@NotBlank String id) throws IOException;
+
+    /**
+     * Replaces the content of the image identified by the specified identifier.
+     *
+     * @param id      the identifier of the image.
+     * @param content the new content of the image; its stream is read, but not closed, by this method.
+     * @return {@code true} when the image was updated; {@code false} when no image is identified by {@code id}.
+     * @throws IOException if an I/O error occurs.
+     */
+    boolean update(@NotBlank String id, @Valid @NotNull ImageContent content) throws IOException;
+
+    /**
+     * Deletes the image identified by the specified identifier.
+     *
+     * @param id the identifier of the image.
+     * @return {@code true} when the image was deleted; {@code false} when no image is identified by {@code id}.
+     * @throws IOException if an I/O error occurs.
+     */
+    boolean delete(@NotBlank String id) throws IOException;
 }

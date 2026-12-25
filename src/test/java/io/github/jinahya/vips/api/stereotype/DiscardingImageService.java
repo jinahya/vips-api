@@ -23,4 +23,14 @@ class DiscardingImageService implements ImageService {
     public Optional<ImageContent> read(final String id) {
         return Optional.empty();
     }
+
+    @Override
+    public boolean update(final String id, final ImageContent content) {
+        return false;
+    }
+
+    @Override
+    public boolean delete(final String id) {
+        return false;
+    }
 }
