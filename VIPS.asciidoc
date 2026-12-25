@@ -1,0 +1,731 @@
+= VIPS: libvips + vips-ffm analysis and a Spring module design
+:toc: left
+:toclevels: 3
+:sectnums:
+:source-highlighter: rouge
+:icons: font
+:revdate: 2026-12-25
+
+[abstract]
+This document looks at two upstream projects, https://github.com/libvips/libvips[libvips/libvips] and
+https://github.com/lopcode/vips-ffm[lopcode/vips-ffm], and then proposes a Spring Boot module (a starter) and a Spring
+web application built on vips-ffm.
+
+NOTE: The request named `lopcodee/vips-ffm`. No repository exists under that name, so this document uses the real
+project, `lopcode/vips-ffm`.
+
+[[status]]
+== Project status and handover
+
+[cols="1,3",options="header"]
+|===
+| Item | State (2026-12-25)
+
+| Repository | `git@github.com:jinahya/vips-api.git`, branch `main`
+| Coordinates | `io.github.jinahya:vips-api:0.0.1-SNAPSHOT`, single-module Maven project (`pom.xml`)
+| Base package | `io.github.jinahya.vips.api`
+| Main code | *None yet, on purpose.* `src/main/java` must stay empty until the module API is agreed (D4).
+| Test code | `src/test/java/io/github/jinahya/vips/api/VipsApiApplication.java` (`@SpringBootApplication`, test-only host) and `VipsApiApplicationTest` (`@SpringBootTest` context-loads test)
+| Build | `mvn verify` passes on JDK 27 / Maven 3.10.3. libvips is *not* installed on the author's machine; no test touches libvips yet.
+| Documents | `VIPS.asciidoc` (this file) and `VIPS-operations.asciidoc` (generated appendix, included at the end)
+| Tools | `tools/gen_ops.py`, the generator for `VIPS-operations.asciidoc`
+|===
+
+=== The pom at a glance
+
+* Versions: Java release 25; Spring Framework *7.1.1* (`spring-framework-bom`); Spring Boot *4.2.1*
+  (`spring-boot-dependencies`), which is built on Framework 7.1.1. Keep the two properties in step when upgrading.
+  vips-ffm *1.11.2*.
+* Main dependencies: `org.springframework:spring-webmvc` and `com.lopcode.vips-ffm:vips-ffm-core`, nothing else.
+  Spring itself brings in `micrometer-observation`, `commons-logging` and `jspecify`.
+* Test dependencies: `spring-boot-starter-webmvc`, `spring-boot-starter-test`, `spring-boot-starter-webmvc-test`.
+* maven-enforcer rules: Maven 3.9+, Java 25+; banned `app.photofox.vips-ffm` (D1) and `io.github.ghosthack` (D2);
+  `org.springframework.boot` allowed in *test scope only* (D5). The last rule was checked: adding `spring-boot` as a
+  compile dependency fails the build.
+* Surefire runs with `--enable-native-access=ALL-UNNAMED`.
+
+=== How to work on it
+
+* Build and test: `mvn verify`.
+* Run the test host: start `VipsApiApplication` (in `src/test/java`) from the IDE. No Maven run goal is configured yet.
+* Tests that touch images need libvips: `brew install vips` (macOS) or `apt install libvips42` (Debian/Ubuntu). On
+  macOS, also set `DYLD_LIBRARY_PATH=/opt/homebrew/lib` or the `vipsffm.libpath.*.override` system properties.
+* Re-render the documents: `asciidoctor VIPS.asciidoc` (renders with no warnings at the time of writing).
+
+=== Where the conversation stands
+
+The discussion moved through these steps. The next session should pick up at the last one.
+
+. Analysed libvips and vips-ffm (this document, <<operations>>, <<central>>).
+. Chose `com.lopcode` coordinates (D1) and "no bundled natives" (D2).
+. Shifted the focus from an *application* to a *Spring module*. The module's request model is
+  *image data + operations + parameters → output* (<<module-model>>).
+. Created the Maven project with Spring-only main dependencies and Spring Boot for tests (D3 to D5).
+. *Open:* the user said they had not yet looked at what vips-ffm exposes and wants "a different point of view
+  regarding the web application". A summary of vips-ffm's public API (<<vipsffm-api>>) and a candidate alternative, a
+  generic operation gateway (<<web-views>>), were offered. The user has not yet confirmed or described their view. *Ask
+  them before writing main code.*
+
+=== Next steps (proposed, none started)
+
+. Settle the user's view of the web API (<<web-views>>): curated endpoints, a generic operation gateway, or something
+  else.
+. Decide whether main depends on `spring-webmvc` or only `spring-context` + `spring-web` (D6 is provisional).
+. Agree the module API: input types, operation set, API style (records or fluent builder), output.
+. Only then add main classes: properties and setup (`EnvironmentPostProcessor` for library paths), lifecycle, a
+  `VipsTemplate`-style executor with a concurrency limit, operations, and web-layer support.
+. Add a CI workflow with libvips installed, and integration tests that process real images.
+
+== Upstream snapshot
+
+[cols="1,2,2",options="header"]
+|===
+| | libvips | vips-ffm
+
+| Repository | `libvips/libvips` | `lopcode/vips-ffm`
+| Head analysed | `e5f525e` (2026-12-23) | `420a9ea` (2026-12-13), "Bump libvips source to 8.19.0"
+| Version | 8.19.1 (`meson.build`) | 1.11.2 (latest tag `v1.11.2`)
+| Language | C (GObject), built with Meson | Java, built with Gradle (Kotlin DSL)
+| Licence | LGPL-2.1+ | Apache-2.0
+| Distribution | OS packages (`brew install vips`, `apt install libvips42`) | Maven Central: `com.lopcode.vips-ffm:vips-ffm-core`
+|===
+
+== libvips in brief
+
+libvips is a demand-driven, horizontally threaded image-processing library. The rest of this document depends on these
+properties:
+
+* *Lazy pipelines.* An operation such as `resize` or `colourspace` only builds a graph. Pixels are computed when a sink
+  (a save, `writeToMemory` or `avg`) pulls them, a region at a time. A thumbnail of a 100 MP JPEG therefore uses little
+  memory.
+* *Sequential access.* Loaders can stream top to bottom (`access=sequential`). With `thumbnail*` and shrink-on-load
+  (JPEG, WebP, HEIF), a large image is never fully decoded.
+* *Threading inside libvips.* One pipeline is evaluated by a pool of worker threads. Set the pool size with the
+  `VIPS_CONCURRENCY` environment variable (default: number of CPUs). *Requests × VIPS_CONCURRENCY* can oversubscribe a
+  server.
+* *Operation cache.* By default libvips caches the 100 most recent operations. An image service that sees mostly unique
+  inputs gets no benefit from it, so it should be turned off.
+* *Generic operation API.* All operations are introspectable (`vips_operation_new` + GObject properties). Language
+  bindings use this API rather than the C convenience functions, and that is how vips-ffm stays version-tolerant.
+* *Untrusted loaders.* Loaders such as ImageMagick, PDF (poppler), matload and others are marked untrusted.
+  `vips_block_untrusted_set(TRUE)` disables them. Do this for any service that accepts user uploads.
+* *Allocator.* On glibc, long-running multithreaded processes fragment `malloc`. jemalloc (`LD_PRELOAD`) is the usual fix.
+
+Upstream reference: https://www.libvips.org/API/current/developer-checklist.html[developer checklist] and
+https://www.libvips.org/API/current/how-it-works.html[how it works].
+
+== vips-ffm in brief
+
+=== What it is
+
+vips-ffm binds libvips through the Java Foreign Function & Memory API (JEP 454), not JNI. It has three layers:
+
+[cols="1,3",options="header"]
+|===
+| Layer | Contents
+
+| `app.photofox.vipsffm.jextract` (`VipsRaw`) | Raw `jextract` output. Easy to leak or segfault with; avoid it.
+| `VipsHelper`, `VipsInvoker` | Raw calls wrapped with validation. `VipsInvoker` drives the generic operation API.
+| `V*` classes (`VImage`, `VSource`, `VTarget`, `VBlob`, `VCustomSource`, `VCustomTarget`, `VInterpolate`, `enums.*`) | Generated, idiomatic API. `VImage` has 303 generated methods, one per libvips operation (see <<operations>>), plus hand-written helpers such as `newFromBytes`, `writeToStream` and `getWidth`. The Javadoc is taken from libvips.
+|===
+
+Repository layout: `core/` (the published library), `generator/` (the code generator that produces `VImage` and the
+enums from libvips introspection), `sample/` (runnable samples, also used as tests), `docker_tests/`
+(Debian 12, Ubuntu 24.04, Ubuntu 24.04 + jemalloc).
+
+[[vipsffm-api]]
+=== Public API at a glance
+
+Module `app.photofox.vipsffm` exports three packages: `app.photofox.vipsffm`, `app.photofox.vipsffm.enums` and
+`app.photofox.vipsffm.jextract`.
+
+[cols="1,3",options="header"]
+|===
+| Type | Role
+
+| `Vips` | Global setup: `run(arena -> ...)`, `shutdown()`, `disableOperationCache()`, `allowUntrustedOperations()`, `enableLeakDetection()`
+| `VImage` | The image. 303 generated operation methods plus helpers: `newFromFile/Bytes/Stream/Source/Memory`, `writeToFile/Target/Stream/Memory`, `getWidth/Height`, `getInt/getString/...`, `getFields()`
+| `VSource`, `VTarget`, `VBlob` | Where bytes come from and go: file, descriptor, memory, `InputStream`, `OutputStream`
+| `VCustomSource`, `VCustomTarget` | Sources and targets driven by Java callbacks (read/seek, write/end)
+| `VipsOption` | Sealed interface of typed optional parameters: `Int`, `Double`, `Long`, `Boolean`, `String`, `Image`, `Source`, `Target`, `Blob`, `ArrayDouble`, `ArrayInt`, `ArrayImage`, `Interpolate`, `Enum`. Keyed by libvips' name, for example `"auto-rotate"`
+| `enums.*` | 47 generated enums (`VipsKernel`, `VipsInteresting`, `VipsForeignKeep`, `VipsCICP*`, ...)
+| `VipsInvoker` | *Generic call by name:* `invokeOperation(arena, "resize", List<VipsOption>)`. Every `VImage` operation method is a thin wrapper around it
+| `VipsHelper`, `jextract.VipsRaw` | Low-level C functions; unsafe, last resort
+| `VipsError` | Unchecked exception carrying libvips' error message
+|===
+
+The model underneath is *image data + operation name + named, typed parameters*. `VipsInvoker` takes exactly those.
+
+=== Requirements and runtime behaviour
+
+* *JDK 23+* at runtime (compiled with `--release 22`, using Markdown Javadoc). JDK 27 works.
+* *Native libraries are not bundled.* `libvips`, `glib-2.0` and `gobject-2.0` must be on `DYLD_LIBRARY_PATH`,
+  `LD_LIBRARY_PATH` or `PATH`. You can override the paths with `vipsffm.libpath.{vips,glib,gobject}.override` and the ABI
+  numbers with `vipsffm.abinumber.*.override` (defaults: 42, 0, 0).
+* *Native access flag.* JPMS module `app.photofox.vipsffm`. A Spring Boot fat jar runs on the class path, so use
+  `--enable-native-access=ALL-UNNAMED` or the manifest entry `Enable-Native-Access: ALL-UNNAMED`.
+* *Auto-initialisation* happens the first time `Vips`, `VipsHelper` or `VipsInvoker` is loaded. Set
+  `-Dvipsffm.autoinit=false` to turn it off.
+* *Secure by default:* untrusted operations are blocked. `Vips.allowUntrustedOperations()` lifts the block.
+* *Global switches* on `Vips`: `disableOperationCache()`, `enableLeakDetection()`, `allowUntrustedOperations()`,
+  `shutdown()`. `VipsHelper` also exposes `cache_set_max_mem`, `cache_set_max_files`, `version_string()` and
+  `version(int)`.
+* *Not bound* in either `VipsHelper` or `VipsRaw`: `vips_concurrency_set` and `vips_tracked_get_mem*`. Concurrency must
+  therefore be set with `VIPS_CONCURRENCY`, and native memory metrics are not available from Java.
+
+=== Lifetime and threading model (central to the design)
+
+[source,java]
+----
+public static void run(VipsRunnable runnable) {
+    try (var arena = Arena.ofConfined()) {   // <1>
+        runnable.run(arena);
+    }
+}
+----
+<1> The arena is *confined*: only the thread that called `Vips.run` may touch it, or any `VImage`, `VSource`, `VTarget`
+or `VBlob` created in it. Closing the arena frees every native object it owns.
+
+What follows for a server:
+
+. *One unit of work equals one `Vips.run` on one thread.* A `VImage` cannot be handed to another thread, stored in a
+  bean, cached, or returned from a `@Controller`. Only plain Java values (`byte[]`, DTOs) may leave the callback.
+. *Either the output is fully written inside the callback, or it is copied out* (`VBlob.getBytes()`,
+  `asClonedByteBuffer()`). `asArenaScopedByteBuffer()` becomes invalid when the arena closes.
+. *Virtual threads work* (the confined owner is the virtual thread). However, a long native downcall occupies its
+  carrier thread, and libvips also starts its own worker threads. Admission control (a semaphore or a bounded pool) is
+  therefore required whatever kind of thread is used.
+
+=== The API a web service needs
+
+[cols="2,3",options="header"]
+|===
+| Need | vips-ffm call
+
+| Load from upload bytes | `VImage.newFromBytes(arena, bytes, opts...)` (copies), or `VSource.newFromBytes` + `VImage.newFromSource`
+| Load from a stream (no full copy) | `VImage.newFromStream(arena, InputStream, opts...)` (custom source)
+| Thumbnail with shrink-on-load | `VImage.thumbnailSource(arena, source, width, opts...)`, `thumbnailBuffer(arena, VBlob, width, ...)`
+| Transform | `resize`, `rotate`, `autorot`, `smartcrop`, `extractArea`, `flip`, `colourspace`, `gaussblur`, `composite`, ...
+| Encode to memory | `VTarget.newToMemory(arena)` → `image.writeToTarget(target, ".webp", opts...)` → `target.getBlob().getBytes()`
+| Encode to the response stream | `image.writeToStream(OutputStream, ".jpg", opts...)` (custom target)
+| Metadata | `getWidth()`, `getHeight()`, `hasAlpha()`, `getFields()`, `getString/getInt/getDouble(name)`
+| Options | `VipsOption.Int/Double/Boolean/String/Enum/...("key", value)`, or an option string such as `"[Q=80,strip]"`
+| Errors | `VipsError` (unchecked) carrying the libvips error buffer text
+|===
+
+[[central]]
+== vips-ffm on Maven Central
+
+https://central.sonatype.com/search?q=vips-ffm lists five components (checked 2026-12-25). Their POMs, Gradle module
+metadata and jars were downloaded from `repo1.maven.org` and inspected.
+
+[cols="3,1,1,2,4",options="header"]
+|===
+| Coordinates | Latest | Build | Licence | What it is
+
+| `com.lopcode.vips-ffm:vips-ffm-core` | 1.11.2 (versions: 1.11.1, 1.11.2) | Gradle 9.8.2 | Apache-2.0 | *The current vips-ffm.* One jar (≈ 510 KB) with Gradle module metadata, no dependencies, `org.gradle.jvm.version=22`, class files major version 66 (Java 22). JPMS module `app.photofox.vipsffm`.
+| `app.photofox.vips-ffm:vips-ffm-core` | 1.11.2 (0.0.7 … 1.10.0 real jars) | Gradle | Apache-2.0 | *The same project's old group.* Versions up to 1.10.0 contain the jar. 1.11.1 and 1.11.2 are POM-only `<relocation>` stubs pointing to `com.lopcode.vips-ffm:vips-ffm-core` with the same version.
+| `io.github.ghosthack:libvips-ffm-parent` | 8.18.3-0.1.3 | Maven (enforces Maven [3.9,4), JDK [26,27)) | MIT | Parent POM of a *separate project*, https://github.com/ghosthack/libvips-ffm[ghosthack/libvips-ffm]. Modules `core` and `natives`; `maven.compiler.release=26`; `libvips.version=8.18.3`.
+| `io.github.ghosthack:libvips-ffm` | 8.18.3-0.1.3 | Maven | MIT | Hand-written FFM binding (≈ 110 KB). Module `libvips.ffm`, packages `io.github.ghosthack.libvipsffm[.libvips]`. No compile dependencies; natives are only a test dependency.
+| `io.github.ghosthack:libvips-ffm-natives` | 8.18.3-0.1.3 | Maven | LGPL-2.1+ (libvips, librsvg), LGPL-3.0 (libheif) | Self-contained libvips builds as classifier jars: `linux-x64` (≈ 20 MB), `macos-arm64` (≈ 17 MB), `windows-x64` (≈ 27 MB). No linux-arm64 or macOS x64.
+|===
+
+=== Has vips-ffm diverged?
+
+*No.* There is one vips-ffm, with two Maven coordinates for it:
+
+* `app.photofox.vips-ffm` → `com.lopcode.vips-ffm` is a *group relocation* by the same author, done at 1.11.1. The
+  POM metadata (name, description, SCM `github.com/lopcode/vips-ffm`, developer) is identical, and the Gradle module
+  metadata differs only in group, version and Gradle version. Class lists of 1.10.0 (old group) and 1.11.2 (new group)
+  are the same apart from three enums added for libvips 8.19 (`VipsCICP*`).
+* The *Java package and module name did not change*: they are still `app.photofox.vipsffm`. Only the Maven `groupId`
+  moved. Code does not change when switching coordinates.
+* Maven follows the relocation stubs automatically (with a warning). Gradle does not honour POM relocation, so with
+  `app.photofox…:1.11.x` it gets a POM-only artifact and *no classes*. Always depend on
+  `com.lopcode.vips-ffm:vips-ffm-core`.
+
+`ghosthack/libvips-ffm` is *not a fork* of vips-ffm. GitHub reports `fork: false`; it was created on 2026-07-31 and has
+a different licence (MIT), build tool (Maven), package, module and design. It is an independent, much smaller
+alternative:
+
+[cols="1,2,2",options="header"]
+|===
+| | vips-ffm (lopcode) | libvips-ffm (ghosthack)
+
+| API | Generated: 303 operations, all optional arguments, enums, sources/targets/streams | Hand-written: `VipsImage` with about 20 methods (`fromFile/Bytes/Pixels`, `thumbnail`, `resize`, `crop`, `autorotate`, `invert`, `writeToFile`, `writeToBuffer`), `LibVips.version/hasOperation`
+| Memory model | `Arena` via `Vips.run`, confined to one thread | `VipsImage implements AutoCloseable` (try-with-resources)
+| Natives | Not bundled; use the OS libvips | Bundled per-platform jars, or the OS libvips
+| JDK | 22+ (bytecode 66) | 26+ (bytecode 70)
+| libvips | 8.19.0 bindings | 8.18.3
+| Maturity | Since 2024-08, 148 stars, about 50 releases | Since 2026-07, 1 star, 4 releases
+|===
+
+=== Consequences for this project
+
+* Depend on `com.lopcode.vips-ffm:vips-ffm-core:1.11.2`. Add a dependency-convergence rule (Gradle capability or Maven
+  enforcer) so `app.photofox.vips-ffm:vips-ffm-core` can never come in transitively next to it. Both contain the
+  same `app.photofox.vipsffm` packages, which causes a split-package error on the module path.
+* The ghosthack native jars are the only "bundled libvips" option on Central. In principle they could feed vips-ffm
+  through `vipsffm.libpath.*.override` after extraction. That is untested, ties us to libvips 8.18.3 (older than the
+  8.19 bindings), adds LGPL-3.0 obligations, and has no linux-arm64 build. The design therefore keeps OS- or
+  Docker-provided libvips.
+
+[[operations]]
+== Operations and parameters
+
+The full per-operation reference is in <<operations-catalogue>>. It is generated by
+`tools/gen_ops.py` (see <<regenerate>>) from vips-ffm's `VImage.java` (method signatures,
+`@param`, `@optionalArg`) and the libvips sources (category, untrusted flag). This section summarises it.
+
+=== The operation model
+
+Every libvips operation has a *name* (its "nickname", for example `thumbnail_buffer`), *required* arguments and
+*optional* arguments. vips-ffm maps this one to one:
+
+[cols="1,2",options="header"]
+|===
+| libvips | vips-ffm
+| Operation `resize` | `VImage.resize(...)`; the name is converted to camel case (`thumbnail_buffer` → `thumbnailBuffer`)
+| Input image `in` | `this` for instance methods; loaders and generators are `static` and take an `Arena`
+| Required arguments | Java parameters, typed (`double scale`, `int width`, `VBlob buffer`, `VImage right`)
+| Optional arguments | `VipsOption.<Type>("name", value)` varargs; names keep libvips' hyphens (`"auto-rotate"`)
+| Enum arguments | Generated enums in `app.photofox.vipsffm.enums` (`VipsKernel`, `VipsInteresting`, `VipsSize`, ...)
+| Output image `out` | Return value; other outputs (for example `findTrim`) return a small record
+|===
+
+Optional names and types are only checked at runtime: a wrong name or type raises `VipsError`. A server must therefore
+build `VipsOption`s from its own validated types, never from client strings.
+
+=== Coverage by category
+
+[cols="3,1,1,4",options="header"]
+|===
+| Category | Methods | Untrusted | Typical members
+
+| Foreign (load and save) | 115 | 51 | `jpegload*`, `pngsave*`, `webpsave*`, `heifload*`, `gifsave*`, `tiffsave*`, `dzsave*`; each format comes as file, `Buffer` and `Source`/`Target` variants
+| Conversion | 42 | 0 | `extractArea`, `embed`, `flip`, `rot`, `autorot`, `smartcrop`, `cast`, `bandjoin`, `gravity`, `flatten`, `premultiply`
+| Arithmetic and statistics | 41 | 0 | `add`, `linear`, `math`, `avg`, `stats`, `getpoint`, `findTrim`
+| Create | 28 | 0 | `black`, `text`, `gaussnoise`, `xyz`, `gaussmat`, `identity`
+| Convolution | 15 | 0 | `gaussblur`, `sharpen`, `conv`, `sobel`, `canny`
+| Resample | 14 | 0 | `thumbnail`, `thumbnailBuffer`, `thumbnailSource`, `thumbnailImage`, `resize`, `rotate`, `affine`, `similarity`, `mapim`
+| Histogram | 13 | 0 | `histEqual`, `histFind`, `histNorm`, `maplut`
+| Mosaicing | 8 | 0 | `merge`, `mosaic`, `match`, `globalbalance`
+| Draw | 7 | 0 | `drawRect`, `drawLine`, `drawCircle`, `drawImage` (mutate in place; need `copyMemory` first)
+| Colour | 6 | 0 | `colourspace`, `iccTransform`, `iccImport`, `iccExport`
+| Frequency filtering | 5 | 0 | `fwfft`, `invfft`, `freqmult`
+| Morphology | 5 | 0 | `morph`, `rank`, `countlines`
+| Other (C++ sources) | 4 | 0 | `composite`, `composite2`, `reduceh`, `reducev`
+| *Total* | *303* | *51* |
+|===
+
+=== Operations an image service needs
+
+The rest are useful but specialist (scientific formats, FFT, mosaicing, morphology). A first version needs about a dozen
+operations:
+
+[cols="2,2,3",options="header"]
+|===
+| Intent | Call | Key parameters
+
+| Thumbnail / fit to box | `thumbnailBuffer(arena, blob, width, ...)` or `thumbnailSource` | `height`, `size` (`VipsSize`: up/down/both/force), `crop` (`VipsInteresting`: centre/attention/entropy), `no-rotate`, `fail-on`, `linear`
+| Exact resize by factor | `resize(scale, ...)` | `vscale`, `kernel` (`VipsKernel`: nearest/linear/cubic/lanczos3)
+| Crop a region | `extractArea(left, top, width, height)` | —
+| Smart crop | `smartcrop(width, height, ...)` | `interesting` (`VipsInteresting`), `premultiplied`
+| Rotate | `rot(VipsAngle)` for 90° steps; `rotate(angle, ...)` for any angle | `background`, `interpolate`
+| Auto-orient | `autorot()` | — (reads the EXIF orientation)
+| Flip | `flip(VipsDirection)` | —
+| Pad / canvas | `embed(x, y, w, h, ...)`, `gravity(VipsCompassDirection, w, h, ...)` | `extend` (`VipsExtend`), `background`
+| Blur / sharpen | `gaussblur(sigma, ...)`, `sharpen(...)` | `precision`; `sigma`, `m1`, `m2`, `x1`
+| Remove alpha | `flatten(...)` | `background`
+| Colour space | `colourspace(VipsInterpretation)`, `iccTransform(profile)` | `intent`
+| Watermark / overlay | `composite2(overlay, VipsBlendMode, ...)` | `x`, `y`, `premultiplied`
+| Trim borders | `findTrim(...)` → `extractArea` | `threshold`, `background`
+| Encode | `writeToTarget(target, ".webp", ...)` or `webpsaveTarget`, `jpegsaveTarget`, `heifsaveTarget`, ... | `Q`, `lossless`, `effort`, `keep` (`VipsForeignKeep`), `strip`; AVIF = `heifsave` with `compression=AV1`
+|===
+
+=== Untrusted operations: findings that change the design
+
+Read from the libvips 8.19.1 sources (`operation_class->flags |= VIPS_OPERATION_UNTRUSTED`):
+
+* *Always untrusted:* JPEG XL load *and save* (`jxlload*`, `jxlsave*`), SVG (`svgload*`), PDF (`pdfload*`),
+  ImageMagick (`magickload*`, `magicksave*`), JPEG 2000 load and save, OpenEXR, OpenSlide, FITS, NIfTI, Analyze, MAT,
+  raw, CSV, PPM/PNM, Radiance, QOI, `vipsload`, dcraw.
+* *Conditionally untrusted:* HEIF/HEIC/AVIF load (`heifload*`) is untrusted *only when libvips is built against libheif
+  older than 1.23.2*. On older distribution packages, HEIC and AVIF uploads are blocked by vips-ffm's secure default.
+* *Trusted:* JPEG, PNG, WebP, GIF, TIFF loaders and savers, and HEIF save.
+
+What this means for the design:
+
+. `Vips.allowUntrustedOperations()` is all-or-nothing. vips-ffm 1.11.2 does not bind `vips_operation_block_set`,
+  which libvips provides to block or unblock one class hierarchy (for example `"VipsForeignLoadJxl"`).
+. The starter should therefore make its own FFM downcall to `vips_operation_block_set(const char*, gboolean)` and offer
+  `vips.security.unblock: [VipsForeignLoadJxl, VipsForeignLoadHeif]`, keeping every other untrusted loader blocked. This
+  is a small, contained use of `java.lang.foreign`, and a good candidate for an upstream contribution.
+. Accepting HEIC/AVIF safely means shipping libheif ≥ 1.23.2, which Ubuntu 24.04 and Debian 12 do not. This is another
+  reason for a source-built libvips image.
+
+=== libvips operations not exposed by vips-ffm
+
+Comparing libvips' registered operations with `VImage` shows that only these concrete operations are missing (the
+rest of the difference is abstract base classes): `avifsave_target`, `magicksave_bmp*`, `magicksave_gif*`,
+`niftiload*`, `niftisave`, `pbmsave_target`, `pgmsave_target`, `pfmsave_target`, `pnmsave_target`, `profile_load`.
+They depend on optional libraries absent from the libvips build the bindings were generated against. They can still be
+reached through `VipsInvoker.invokeOperation(arena, "name", options)`. None is needed for a web image service
+(AVIF output works through `heifsaveTarget` with `compression=AV1`).
+
+== Target architecture
+
+NOTE: This section began as a proposal for a Gradle multi-project build (autoconfigure, starter, and a sample app). D3
+to D5 replace that: one Maven module, Spring-only main dependencies, and Spring Boot for tests only. The component
+designs below (properties, `VipsTemplate`, lifecycle, service) still apply. Without a main-scope Spring Boot dependency,
+"auto-configuration" means plain Spring `@Configuration` classes (for example an `@EnableVips` import or a
+`VipsConfiguration` the application imports) rather than Boot `@AutoConfiguration`. Health indicators and
+`EnvironmentPostProcessor` are Boot types, so they move to optional or test code unless the decision changes.
+
+=== Layout
+
+[source]
+----
+vips-api/
+├── pom.xml                         # io.github.jinahya:vips-api
+├── src/main/java/                  # empty for now (D4); package io.github.jinahya.vips.api
+├── src/test/java/io/github/jinahya/vips/api/
+│   ├── VipsApiApplication.java     # @SpringBootApplication test host (D5)
+│   └── VipsApiApplicationTest.java
+├── tools/gen_ops.py                # regenerates VIPS-operations.asciidoc
+├── VIPS.asciidoc
+└── VIPS-operations.asciidoc
+----
+
+[[module-model]]
+=== Module request model
+
+The module is a library that other Spring code calls: a web controller, a batch job or a message consumer. A request has
+three parts plus a result:
+
+[cols="1,2,2",options="header"]
+|===
+| Concept | Meaning | Candidate type
+| Image data (input) | Where the image comes from | `ImageSource`: bytes, `Path`, `InputStream`, Spring `Resource`
+| Operations | What to do, in order | `sealed interface Operation`: thumbnail, resize, crop, rotate, blur, ...
+| Parameters | How each operation behaves | Typed, validated fields on each operation record
+| Output | Format and encoding | `OutputSpec` (format, quality, keep metadata) → `ImageResult` (bytes, width, height, media type)
+|===
+
+[source,java]
+----
+ImageResult result = imageProcessor.process(
+        ImageSource.of(bytes),
+        List.of(new Thumbnail(400, 300, Crop.ATTENTION), new Rotate(90), new Blur(1.5)),
+        OutputSpec.webp().quality(80));
+----
+
+Principles: no `VImage` or `VipsOption` in the public API; one `Vips.run` per request on one thread; an escape-hatch
+operation (`Function<VImage, VImage>`) may run custom vips-ffm code inside the same arena.
+
+[[web-views]]
+=== Two views of the web API (open)
+
+[cols="1,3,3",options="header"]
+|===
+| | Curated product (first proposal) | Generic operation gateway (alternative)
+
+| Shape | Fixed endpoints such as `/v1/images/thumbnail?w=400&format=webp` | `POST /operations/{name}`, `POST /pipelines` with `{"steps":[{"op":"thumbnail_image","args":{...}}], "output":{...}}`, `GET /operations` catalogue
+| Code per operation | A hand-written record and mapping for each | None: requests are checked against the operation catalogue and run through `VipsInvoker`
+| New libvips operations | Added by hand | Appear automatically
+| Validation | Java types and bean validation | Catalogue types, enums and policy (allow/deny list, parameter limits)
+| Documentation | Hand-written | Generated from the catalogue (for example as OpenAPI)
+| Risk | Small surface, easy to secure | Large surface; needs a strict policy, and untrusted loaders stay blocked
+|===
+
+The user wants "a different point of view regarding the web application" and has not described it yet. Confirm
+before choosing.
+
+=== Configuration properties
+
+[source,yaml]
+----
+vips:
+  enabled: true
+  operation-cache:
+    enabled: false          # Vips.disableOperationCache() when false
+    max-memory: 0           # VipsHelper.cache_set_max_mem, bytes (0 = leave default)
+  allow-untrusted: false    # Vips.allowUntrustedOperations() only when true
+  leak-detection: false     # Vips.enableLeakDetection()
+  max-concurrent-jobs: 4    # semaphore permits; keep jobs × VIPS_CONCURRENCY ≈ cores
+  acquire-timeout: 2s       # fail fast (503) when saturated
+  limits:
+    max-pixels: 100_000_000 # reject before decoding (header-only check)
+    max-input-bytes: 50MB
+  libpath:                  # optional overrides, mapped to vipsffm.libpath.*.override
+    vips: /opt/homebrew/lib/libvips.dylib
+----
+
+Library-path and ABI overrides must be in place *before* any vips-ffm class loads. Map them to system properties in an
+`EnvironmentPostProcessor` (or pass them as `-D` flags) rather than in a bean.
+
+=== Core abstraction: `VipsTemplate`
+
+`VipsTemplate` is the single entry point, in the style of Spring's `JdbcTemplate`. It owns the arena, admission
+control, error translation and metrics. Callers never see an `Arena` that outlives the call.
+
+[source,java]
+----
+@FunctionalInterface
+public interface VipsCallback<T> {
+    T doInVips(Arena arena) throws VipsError;   // must not leak V* objects
+}
+
+public final class VipsTemplate {
+
+    private final Semaphore permits;
+    private final Duration acquireTimeout;
+    private final ObservationRegistry observations;
+
+    public <T> T execute(String name, VipsCallback<T> callback) {
+        acquire();
+        try {
+            return Observation.createNotStarted("vips." + name, observations).observe(() -> {
+                var result = new AtomicReference<T>();
+                Vips.run(arena -> result.set(callback.doInVips(arena)));   // same thread, confined arena
+                return result.get();
+            });
+        } catch (VipsError e) {
+            throw VipsExceptionTranslator.translate(e);                  // -> VipsProcessingException etc.
+        } finally {
+            permits.release();
+        }
+    }
+
+    private void acquire() {
+        try {
+            if (!permits.tryAcquire(acquireTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                throw new VipsBusyException();                            // mapped to 503 + Retry-After
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new VipsBusyException(e);
+        }
+    }
+}
+----
+
+=== Auto-configuration
+
+[source,java]
+----
+@AutoConfiguration
+@ConditionalOnClass(VImage.class)
+@ConditionalOnBooleanProperty(name = "vips.enabled", matchIfMissing = true)
+@EnableConfigurationProperties(VipsProperties.class)
+public class VipsAutoConfiguration {
+
+    @Bean
+    VipsLifecycle vipsLifecycle(VipsProperties p) {   // SmartLifecycle
+        return new VipsLifecycle(p);                  // start(): init + global switches; stop(): Vips.shutdown()
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    VipsTemplate vipsTemplate(VipsProperties p, ObjectProvider<ObservationRegistry> obs) { ... }
+
+    @Bean
+    @ConditionalOnClass(name = "org.springframework.boot.health.contributor.HealthIndicator")
+    VipsHealthIndicator vipsHealthIndicator() { ... }  // reports VipsHelper.version_string()
+}
+----
+
+`VipsLifecycle.start()` applies `disableOperationCache`, `cache_set_max_mem`, `allowUntrustedOperations` (only when
+configured) and `enableLeakDetection`, then logs `VipsHelper.version_string()`. A failure to load the native libraries
+must fail startup with a clear message that names the library path variable to set. `stop()` calls `Vips.shutdown()`
+after the web server has drained (use a late lifecycle phase).
+
+Register the class in
+`META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`.
+
+=== Image service and pipeline model
+
+Keep HTTP types out of the vips code. A request is described by an immutable spec, and a service turns it into one
+callback:
+
+[source,java]
+----
+public record ImageSpec(
+        Integer width, Integer height, Fit fit,        // COVER | CONTAIN | FILL
+        Double rotate, boolean autoRotate,
+        OutputFormat format, Integer quality, boolean stripMetadata) { }
+
+public record EncodedImage(byte[] bytes, MediaType type, int width, int height) { }
+
+@Service
+public class ImageProcessingService {
+
+    private final VipsTemplate vips;
+    private final VipsProperties props;
+
+    public EncodedImage process(byte[] input, ImageSpec spec) {
+        return vips.execute("process", arena -> {
+            var source = VSource.newFromBytes(arena, input);
+            guardDimensions(VImage.newFromSource(arena, source));      // header only, lazy
+
+            VImage img = (spec.width() != null)
+                    ? VImage.thumbnailBuffer(arena, VBlob.newFromBytes(arena, input), spec.width(),
+                          thumbnailOptions(spec))                      // shrink-on-load fast path
+                    : VImage.newFromBytes(arena, input, VipsOption.String("access", "sequential"));
+
+            if (spec.autoRotate()) img = img.autorot();
+            if (spec.rotate() != null) img = img.rotate(spec.rotate());
+
+            var target = VTarget.newToMemory(arena);
+            img.writeToTarget(target, spec.format().suffix(), saveOptions(spec));
+            return new EncodedImage(target.getBlob().getBytes(),           // copied out of the arena
+                    spec.format().mediaType(), img.getWidth(), img.getHeight());
+        });
+    }
+}
+----
+
+Writing directly to the response with `writeToStream(response.getOutputStream(), ...)` avoids holding the whole encoded
+image on the heap. The trade-off is that an encode error then happens after the status line is sent, so the client gets
+a truncated body instead of a clean 4xx/5xx. Default to in-memory encoding, and offer streaming for large outputs such as
+`dzsave` and TIFF.
+
+=== HTTP API (vips-api-app)
+
+[cols="1,2,3",options="header"]
+|===
+| Method | Path | Behaviour
+
+| `POST` | `/v1/images/info` | multipart `file` → JSON: width, height, bands, format, has-alpha, page count, field names
+| `POST` | `/v1/images/thumbnail?w=&h=&fit=&format=&q=` | thumbnail via `thumbnailBuffer` (shrink-on-load, `crop` for COVER)
+| `POST` | `/v1/images/transform` | multipart `file` + JSON `spec` (resize, rotate, crop, blur, format)
+| `POST` | `/v1/images/convert?format=webp&q=80` | re-encode only
+| `GET`  | `/actuator/health` | includes a `vips` component with the libvips version
+|===
+
+Accepted content types are checked against libvips' own detection (the loader name from the header), not the client's
+`Content-Type`. Output `format` is an enum (`jpeg|png|webp|avif|heif|jxl|gif|tiff`) that maps to a save suffix. Clients
+never supply raw option strings.
+
+Errors use `ProblemDetail` (RFC 9457) from a `@RestControllerAdvice`:
+
+[cols="2,1",options="header"]
+|===
+| Condition | Status
+| Unsupported or undecodable input (`VipsError` from a loader) | 415 / 422
+| Exceeds `max-pixels` / `max-input-bytes` | 413
+| Invalid spec (bean validation) | 400
+| `VipsBusyException` (semaphore timeout) | 503 + `Retry-After`
+| Other `VipsError` | 500 (log the libvips message; do not echo it verbatim)
+|===
+
+=== Threading choice for the web tier
+
+* Spring MVC with `spring.threads.virtual.enabled=true` is the simplest correct option. Each request runs on its own
+  thread, which matches the confined arena directly. `VipsTemplate` bounds native concurrency.
+* *WebFlux is a poor fit.* The vips work is blocking native code. It would have to be moved to
+  `Schedulers.boundedElastic()` inside a single `Mono.fromCallable`, and no `VImage` may cross operators. Use MVC unless
+  the rest of the stack forces reactive.
+* Do not use `@Async` or `CompletableFuture` chains that split one image job across threads.
+
+== Security and resource limits
+
+* Keep `allow-untrusted: false`. Upload-facing services should never enable the ImageMagick or PDF loaders. Unblock
+  individual formats (JXL, HEIF on old libheif) with `vips.security.unblock`, as described in <<operations>>.
+* Read the header first and reject on `width × height × pages > max-pixels` before any pixels are pulled
+  (decompression-bomb defence).
+* Cap request size with `spring.servlet.multipart.max-file-size` / `max-request-size`, and cap the server's
+  `max-swallow-size`.
+* Pass `fail-on` (for example `VipsOption.Enum("fail-on", ...)` with `VipsFailOn`) to loaders when truncated or corrupt
+  input should be rejected rather than partially decoded.
+* Strip metadata on output by default (`keep=none` in libvips 8.15+, or `strip=true` on older savers).
+* SVG input: `svgload` can reference external resources. Disable it, or allow it only for trusted callers.
+
+== Operations
+
+* *Native libraries in the image.* Base it on the vips-ffm Docker tests:
++
+[source,dockerfile]
+----
+FROM eclipse-temurin:25-jre-noble
+RUN apt-get update \
+ && apt-get install --no-install-recommends -y libvips42 libjemalloc2 \
+ && ln -sT "$(readlink -e /usr/lib/*/libjemalloc.so.2)" /usr/local/lib/libjemalloc.so \
+ && rm -rf /var/lib/apt/lists/*
+ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so \
+    VIPS_CONCURRENCY=2 \
+    JAVA_TOOL_OPTIONS="--enable-native-access=ALL-UNNAMED"
+COPY vips-api-app/build/libs/vips-api-app.jar /app/app.jar
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+----
++
+Distribution packages lag upstream (Ubuntu 24.04 ships libvips 8.15). vips-ffm tolerates minor-version differences, but
+generated enums and operations newer than the installed libvips will fail at runtime. For 8.19 features, build libvips
+from source in a builder stage.
+* *Local development (macOS):* run `brew install vips`. Homebrew's lib directory is not on the default `java.library.path`, so set
+  `-Dvipsffm.libpath.vips.override=/opt/homebrew/lib/libvips.dylib` (and glib/gobject likewise) or export
+  `DYLD_LIBRARY_PATH=/opt/homebrew/lib`. libvips is not currently installed on this machine.
+* *Memory sizing.* Native memory is off-heap and not visible in heap metrics. Size the container for
+  heap + (max-concurrent-jobs × peak per-job native memory) + headroom, and watch RSS rather than heap.
+* *Metrics.* Record a Micrometer `Observation` per `VipsTemplate.execute` (timer + error tag), a semaphore-queue gauge,
+  and the input/output byte distribution. libvips tracked-memory counters are not exposed by vips-ffm 1.11.2.
+* *Leak checks in tests.* Enable `vips.leak-detection=true` in the test profile and call `Vips.shutdown()` at the end of
+  the integration-test JVM.
+
+== Testing strategy
+
+* *Unit:* `ImageSpec` validation and option mapping, with no native code.
+* *Integration (`@SpringBootTest` + MockMvc):* real libvips. Feed sample images (JPEG, PNG, WebP, HEIC, a truncated
+  JPEG, a decompression bomb) and assert status, dimensions and output format, decoding the output again with
+  `VImage.newFromBytes`.
+* *Container:* run the same suite inside the Dockerfile above (Testcontainers or CI job) so the packaged libvips version
+  is the one being tested.
+* *Load:* use k6 or Gatling against `/thumbnail` to tune `max-concurrent-jobs` × `VIPS_CONCURRENCY` against p99 latency
+  and RSS.
+
+== Implementation plan
+
+Superseded by <<status>> (next steps). The earlier Gradle multi-project plan was dropped by D3.
+
+== Decisions
+
+[cols="1,3,1",options="header"]
+|===
+| # | Decision | Date
+| D1 | Use `com.lopcode.vips-ffm:vips-ffm-core` (currently 1.11.2). Exclude or reject `app.photofox.vips-ffm:vips-ffm-core` (relocated old group) and do not use `io.github.ghosthack:libvips-ffm*`. See <<central>>. | 2026-12-25
+| D2 | The module depends *only* on `vips-ffm-core`. It bundles no native libraries (libvips, glib, gobject, or codec libraries) and pulls in no artifact that does. The application or its runtime environment (OS package, Docker image, Homebrew) provides libvips. The module documents the requirement, fails fast with a clear message when libvips cannot be loaded, and offers the `vipsffm.libpath.*` overrides as properties. | 2026-12-25
+| D3 | Build: a single Maven module, `io.github.jinahya:vips-api`, base package `io.github.jinahya.vips.api`. Remote `git@github.com:jinahya/vips-api.git`, branch `main`. | 2026-12-25
+| D4 | No Java classes in `src/main` until the module API is agreed. | 2026-12-25
+| D5 | Main depends on Spring Framework artifacts (plus vips-ffm) only. Spring Boot is for testing only; the `@SpringBootApplication` class lives in `src/test/java`. Enforced by maven-enforcer. | 2026-12-25
+| D6 | _Provisional:_ the Spring artifact is `spring-webmvc`, following the advice to prefer MVC over WebFlux for blocking native work. Could narrow to `spring-context` + `spring-web`. | 2026-12-25
+|===
+
+== Open questions
+
+* *The user's view of the web application* (<<web-views>>): pending; ask first.
+* Main dependency: `spring-webmvc` or only `spring-context` + `spring-web` (D6)?
+* Module API: which input types (bytes, `Path`, `InputStream`, `Resource`, S3)? Which operations in the first version?
+  Operation records or a fluent builder?
+* Which libvips version must production support? That decides between distribution packages (8.15 on Ubuntu 24.04; HEIC
+  blocked as untrusted with old libheif) and a source build of 8.19.
+* Should the module be published (Maven Central under `io.github.jinahya`)?
+
+[[regenerate]]
+== Regenerating the operations catalogue
+
+`VIPS-operations.asciidoc` is generated; do not edit it by hand.
+
+[source,sh]
+----
+git clone --depth 1 https://github.com/lopcode/vips-ffm.git /tmp/vips-ffm
+git clone --depth 1 https://github.com/libvips/libvips.git /tmp/libvips
+python3 -I tools/gen_ops.py \
+    /tmp/vips-ffm/core/src/main/java/app/photofox/vipsffm/VImage.java \
+    /tmp/libvips/libvips \
+    VIPS-operations.asciidoc
+----
+
+The snapshot in this repository was generated from vips-ffm `420a9ea` and libvips `e5f525e`. The untrusted flag is read
+per source file. That is accurate for libvips 8.19.1, where each flagged file defines one loader or saver family.
+
+include::VIPS-operations.asciidoc[leveloffset=0]
