@@ -248,6 +248,83 @@ class ImageOperationsControllerTest {
                 .hasStatus(HttpStatus.BAD_REQUEST);
     }
 
+    /**
+     * Every built-in type is registered and accepts valid parameters: the request gets past the type and parameter
+     * checks to the image check (404, as there is no image), without running anything.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            """
+            {"type": "thumbnail", "parameters": {"width": 400, "crop": "Attention"}}""",
+            """
+            {"type": "convert", "parameters": {"format": "image/webp", "quality": 80}}""",
+            """
+            {"type": "resize", "parameters": {"scale": 0.5, "kernel": "nearest"}}""",
+            """
+            {"type": "rotate", "parameters": {"angle": -90}}""",
+            """
+            {"type": "flip", "parameters": {"direction": "horizontal"}}""",
+            """
+            {"type": "crop", "parameters": {"left": 0, "top": 10, "width": 100, "height": 50}}""",
+            """
+            {"type": "smartcrop", "parameters": {"width": 100, "height": 100, "focus": "entropy"}}""",
+            """
+            {"type": "split", "parameters": {"maxHeight": 1200, "format": "image/png"}}""",
+            """
+            {"type": "blur", "parameters": {"sigma": 2.5}}""",
+            """
+            {"type": "sharpen", "parameters": {}}""",
+            """
+            {"type": "grayscale"}"""
+    })
+    void createOne_404_builtInTypesAcceptValidParameters(final String content) throws Exception {
+        given(imageService.exists("none")).willReturn(false);
+        assertThat(mvc.post().uri("/images/none/operations").contentType(MediaType.APPLICATION_JSON).content(content))
+                .hasStatus(HttpStatus.NOT_FOUND);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            """
+            {"type": "convert", "parameters": {}}""",
+            """
+            {"type": "convert", "parameters": {"format": "image/png", "quality": 101}}""",
+            """
+            {"type": "resize", "parameters": {"scale": 0}}""",
+            """
+            {"type": "resize", "parameters": {"scale": 9}}""",
+            """
+            {"type": "resize", "parameters": {"scale": 1, "kernel": "bilinear"}}""",
+            """
+            {"type": "rotate", "parameters": {"angle": 361}}""",
+            """
+            {"type": "flip", "parameters": {}}""",
+            """
+            {"type": "flip", "parameters": {"direction": "diagonal"}}""",
+            """
+            {"type": "crop", "parameters": {"left": -1, "top": 0, "width": 10, "height": 10}}""",
+            """
+            {"type": "crop", "parameters": {"left": 0, "top": 0, "width": 0, "height": 10}}""",
+            """
+            {"type": "smartcrop", "parameters": {"width": 10, "height": 0}}""",
+            """
+            {"type": "split", "parameters": {"maxHeight": 0}}""",
+            """
+            {"type": "blur", "parameters": {"sigma": 0}}""",
+            """
+            {"type": "blur", "parameters": {"sigma": 101}}""",
+            """
+            {"type": "sharpen", "parameters": {"sigma": 0.01}}""",
+            """
+            {"type": "grayscale", "parameters": {"format": "image/tiff"}}""",
+            """
+            {"type": "grayscale", "parameters": {"colour": false}}"""
+    })
+    void createOne_400_builtInTypesRejectInvalidParameters(final String content) {
+        assertThat(mvc.post().uri("/images/img/operations").contentType(MediaType.APPLICATION_JSON).content(content))
+                .hasStatus(HttpStatus.BAD_REQUEST);
+    }
+
     @Test
     void readOne_404_whenNoSuchOperationForTheImage() throws Exception {
         given(imageService.exists("img")).willReturn(true);

@@ -28,13 +28,9 @@ public record Thumbnail(
         @Positive @Max(MAX_DIMENSION) @Nullable Integer height,
         @Nullable Size size,
         @Nullable Crop crop,
-        @Pattern(regexp = "image/(jpeg|png|webp|avif|gif)") @Nullable String format,
-        @Min(1) @Max(100) @Nullable Integer quality) {
-
-    /**
-     * The maximum width and height, in pixels.
-     */
-    public static final int MAX_DIMENSION = 8192;
+        @Pattern(regexp = FORMAT_PATTERN) @Nullable String format,
+        @Min(1) @Max(100) @Nullable Integer quality)
+        implements OutputParameters {
 
     /**
      * Whether to downsize, upsize, or both (libvips' {@code VipsSize}).

@@ -18,6 +18,21 @@ final class TestImages {
         return output.toByteArray();
     }
 
+    /**
+     * Returns a PNG whose left half is red and right half is blue, to tell flips and rotations apart.
+     */
+    static byte[] halves(final int width, final int height) throws IOException {
+        final var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                image.setRGB(x, y, x < width / 2 ? 0xFF0000 : 0x0000FF);
+            }
+        }
+        final var output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+        return output.toByteArray();
+    }
+
     static BufferedImage decode(final byte[] bytes) throws IOException {
         return ImageIO.read(new ByteArrayInputStream(bytes));
     }

@@ -118,16 +118,47 @@ class ImageOperationsController {
     @Operation(
             summary = "Create an operation on an image",
             description = """
-                    `type` names the operation type; `parameters` depend on it. Built in: `thumbnail` with                     `width` (required, 1..8192), `height` (1..8192), `size` (`up`, `down` (default), `both`,                     `force`), `crop` (`none` (default), `centre`, `entropy`, `attention`, `low`, `high`, `all`),                     `format` (`image/jpeg`, `image/png`, `image/webp`, `image/avif`, `image/gif`) and `quality`                     (1..100). Unknown parameters are errors. The type decides whether the operation completes                     before the response (synchronous) or later (asynchronous).""",
+                    `type` names the operation type; `parameters` depend on it. Every built-in type also takes \
+                    `format` (`image/jpeg`, `image/png`, `image/webp`, `image/avif`, `image/gif`; default: the \
+                    source's when supported, else `image/jpeg`) and `quality` (1..100, lossy formats only). Results \
+                    are rotated upright and stripped of metadata. Enum values are case-insensitive; unknown \
+                    parameters are errors.
+
+                    | type | parameters | results |
+                    |---|---|---|
+                    | `thumbnail` | `width` (1..8192, required), `height` (1..8192), `size` (`up`, `down`*, `both`, \
+                    `force`), `crop` (`none`*, `centre`, `entropy`, `attention`, `low`, `high`, `all`) | 1 |
+                    | `convert` | `format` (required) | 1 |
+                    | `resize` | `scale` (0..8, required), `vscale` (0..8), `kernel` (`nearest`, `linear`, `cubic`, \
+                    `mitchell`, `lanczos2`, `lanczos3`*) | 1 |
+                    | `rotate` | `angle` (degrees clockwise, -360..360, required) | 1 |
+                    | `flip` | `direction` (`horizontal`, `vertical`; required) | 1 |
+                    | `crop` | `left`, `top` (0..), `width`, `height` (1..); all required, inside the image | 1 |
+                    | `smartcrop` | `width`, `height` (required, inside the image), `focus` (`centre`, `entropy`, \
+                    `attention`*, `low`, `high`) | 1 |
+                    | `split` | `maxHeight` (1.., required); asynchronous | 1..100, top to bottom |
+                    | `blur` | `sigma` (0..100, required) | 1 |
+                    | `sharpen` | `sigma` (0.1..10) | 1 |
+                    | `grayscale` | none | 1 |
+
+                    (* default) The type decides whether the operation completes before the response (synchronous) \
+                    or later (asynchronous). Parameters that don't fit the image (e.g. a crop outside it) are \
+                    found while processing: the operation is created and ends `FAILED`.""",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
                     required = true,
                     content = @Content(
                             mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = Request.class),
-                            examples = @ExampleObject(name = "thumbnail", value = """
-                                    {"type": "thumbnail",
-                                     "parameters": {"width": 400, "height": 300, "crop": "attention",
-                                                    "format": "image/webp", "quality": 80}}""")
+                            examples = {
+                                    @ExampleObject(name = "thumbnail", value = """
+                                            {"type": "thumbnail",
+                                             "parameters": {"width": 400, "height": 300, "crop": "attention",
+                                                            "format": "image/webp", "quality": 80}}"""),
+                                    @ExampleObject(name = "convert", value = """
+                                            {"type": "convert", "parameters": {"format": "image/webp"}}"""),
+                                    @ExampleObject(name = "split", value = """
+                                            {"type": "split", "parameters": {"maxHeight": 1200}}""")
+                            }
                     )
             ),
             responses = {

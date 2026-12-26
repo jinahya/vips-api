@@ -41,8 +41,9 @@ public interface ImageOperationType<P> {
     /**
      * Applies an operation of this type to the specified image, storing the resulting images.
      * <p>
-     * Each invocation is one unit of work on one thread, so vips-ffm's confined arenas fit: run each output's vips work
-     * in its own {@code Vips.run(arena -> ...)}, and let nothing native escape it.
+     * Each invocation is one unit of work on one thread, so vips-ffm's confined arenas fit: do the vips work in
+     * {@code Vips.run(arena -> ...)} and let nothing native escape it, only plain values such as encoded bytes. Types
+     * backed by libvips can extend {@code stereotype.intrinsic.VipsImageOperationType}, which does this.
      *
      * @param imageId    the identifier of the image.
      * @param parameters the parameters, already validated.

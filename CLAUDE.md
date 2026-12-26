@@ -31,8 +31,10 @@ repository `https://maven.pkg.github.com/jinahya/*`; the Docker build works with
 
 - **D4 (lifted) / D7: the API is agreed.** Images are resources (`/images`, `/images/{id}`); processing goes through
   `POST /images/{imageId}/operations` (`{"type", "parameters"}`), which creates an operation resource (`201`, polled at
-  `.../operations/{operationId}` until its `status` is terminal). New operations are `ImageOperationType<P>` beans
-  (see `stereotype.intrinsic.ThumbnailOperationType`); keep vips-ffm types out of their parameter records.
+  `.../operations/{operationId}` until its `status` is terminal). New operations are `ImageOperationType<P>` beans;
+  libvips-backed ones extend `stereotype.intrinsic.VipsImageOperationType` and implement `process` (see the built-in
+  `*OperationType`s). Parameter records implement `OutputParameters` (`format`, `quality`) and hold no vips-ffm types.
+  Parameter checks that need the image (e.g. a crop inside it) throw `IllegalArgumentException` from `process`.
 - **D5: main scope depends only on Spring Framework artifacts plus `vips-ffm-core` and `slf4j-api`** (the facade only;
   never a binding such as logback). Spring Boot is test-scope only;
   the `@SpringBootApplication` host lives in `src/test/java`. maven-enforcer fails the build otherwise.
