@@ -25,14 +25,13 @@ import java.io.InputStream;
  *   <li>returned: the type detected and stored when the image was created or updated; never {@code null}.</li>
  * </ul>
  *
- * @param type     the media type of the image, as {@code type/subtype} without parameters (e.g. {@code image/png});
- *                 see above for when it may be {@code null}. A plain string, so this layer doesn't depend on HTTP
- *                 types.
+ * @param type     the media type of the image, as {@code type/subtype} without parameters (e.g. {@code image/png}); see
+ *                 above for when it may be {@code null}. A plain string, so this layer doesn't depend on HTTP types.
  * @param length   the length of the image in bytes, positive (no image is empty); {@code null} when unknown (e.g.
  *                 chunked transfer).
  * @param filename the file name of the image, e.g. {@code IMG_0042.HEIC}; {@code null} when unknown. Passed in, it is
- *                 client-supplied and untrusted, reduced to a base name (no directories) by the caller: a display
- *                 name and a type hint at most, never part of a storage path. Returned, it is the stored name.
+ *                 client-supplied and untrusted, reduced to a base name (no directories) by the caller: a display name
+ *                 and a type hint at most, never part of a storage path. Returned, it is the stored name.
  * @param content  the bytes of the image.
  */
 public record ImageContent(

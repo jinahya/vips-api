@@ -13,6 +13,9 @@ The project is at the design stage: `VIPS.asciidoc` holds the analysis, the targ
 
 - Build and test: `mvn verify` (no Maven wrapper; needs Maven 3.9+ and JDK 25+, enforced by maven-enforcer)
 - Single test: `mvn test -Dtest=VipsApiApplicationTest` (or `-Dtest=Class#method`)
+- Tests that need libvips (`*IT`, failsafe): `docker compose run --rm it`. It runs `mvn -Pfailsafe verify
+  -Dvips.required=true` in an Ubuntu 24.04 image with `libvips42` (`docker/it/Dockerfile`); nothing native is installed
+  on the host. Sources are mounted read-only; build output and `~/.m2` live in volumes.
 - Run the test host: start `VipsApiApplication` from `src/test/java` in the IDE; no Maven run goal is configured.
 - Render docs: `asciidoctor VIPS.asciidoc` (it includes `VIPS-operations.asciidoc` as an appendix)
 - Regenerate the operations catalogue (see the "Regenerating" section of `VIPS.asciidoc` for exact clones/commits):
@@ -20,10 +23,16 @@ The project is at the design stage: `VIPS.asciidoc` holds the analysis, the targ
 
 `VIPS-operations.asciidoc` is generated: never edit it by hand.
 
+The parent is `io.github.jinahya:jinahya-parent` (→ `central-parent`): license, developers, scm, release and Central
+publishing (its `central-*` profiles), and a `dependencyConvergence` enforcer rule. It declares the GitHub Packages
+repository `https://maven.pkg.github.com/jinahya/*`; the Docker build works without credentials for it.
+
 ## Hard constraints (decisions recorded in VIPS.asciidoc)
 
-- **D4: no classes in `src/main/java` until the module API is agreed with the user.** The user's view of the web API
-  (curated endpoints vs. generic operation gateway, etc.) is still an open question: ask before writing main code.
+- **D4 (lifted) / D7: the API is agreed.** Images are resources (`/images`, `/images/{id}`); processing goes through
+  `POST /images/{imageId}/operations` (`{"type", "parameters"}`), which creates an operation resource (`201`, polled at
+  `.../operations/{operationId}` until its `status` is terminal). New operations are `ImageOperationType<P>` beans
+  (see `stereotype.intrinsic.ThumbnailOperationType`); keep vips-ffm types out of their parameter records.
 - **D5: main scope depends only on Spring Framework artifacts plus `vips-ffm-core` and `slf4j-api`** (the facade only;
   never a binding such as logback). Spring Boot is test-scope only;
   the `@SpringBootApplication` host lives in `src/test/java`. maven-enforcer fails the build otherwise.
@@ -39,6 +48,13 @@ The project is at the design stage: `VIPS.asciidoc` holds the analysis, the targ
 - MapStruct (`mapstruct`, `provided`) is processed after Lombok: keep `annotationProcessorPaths` in the order
   lombok → lombok-mapstruct-binding → mapstruct-processor. `-Amapstruct.defaultComponentModel=spring` makes the
   generated mappers Spring beans, so no MapStruct class is needed at run time (don't use `Mappers.getMapper`).
+- `jackson-databind` is Jackson **3** (`tools.jackson.core`, packages `tools.jackson.*`; annotations stay in
+  `com.fasterxml.jackson.annotation`) and `provided`: the host (Spring Boot 4 always) supplies it. Keep
+  `jackson.version` in step with Spring Boot's.
+- OpenAPI: controllers carry `io.swagger.v3.oas.annotations` (`swagger-annotations` 3.0.0, `provided`); springdoc
+  (`springdoc-openapi-starter-webmvc-ui` 3.3.1) is test scope only (a Boot starter, D5). Keep `swagger-annotations.version`
+  equal to the swagger-core version springdoc uses. Swagger's `@RequestBody` clashes with Spring's: use its FQN where
+  both appear. Run the test host and open `/swagger-ui.html`.
 - `jakarta.validation-api` is `provided` (keeps D5): use its constraint annotations freely, but don't reference
   `jakarta.validation` types (`Validator`, etc.) in code paths that run without a provider. The test host gets
   hibernate-validator via `spring-boot-starter-validation` (test scope).
@@ -56,8 +72,12 @@ The project is at the design stage: `VIPS.asciidoc` holds the analysis, the targ
   `vips_operation_block_set` for per-loader unblocking.
 - Requires `--enable-native-access=ALL-UNNAMED` (already set in surefire's `argLine`). Auto-init happens on first load
   of `Vips`/`VipsHelper`/`VipsInvoker` (`-Dvipsffm.autoinit=false` disables it).
-- Tests that touch images need libvips installed (`brew install vips` / `apt install libvips42`); on macOS also set
-  `DYLD_LIBRARY_PATH=/opt/homebrew/lib` or `-Dvipsffm.libpath.{vips,glib,gobject}.override`. No current test touches libvips.
+- Tests that touch libvips are `*IT` classes, `@EnabledIf("io.github.jinahya.vips.api.Libvips#available")` (see
+  `ThumbnailOperationTypeIT`), run by failsafe in the `failsafe` profile only (the sibling projects' convention). Run them
+  in Docker (above), not by installing libvips on a machine. Where libvips is missing they are skipped, unless
+  `-Dvips.required=true`, which makes them fail. Keep tests that need no libvips in `*Test` classes.
+- Never touch `Vips`/vips-ffm classes while beans are created (e.g. in constructors or static fields of beans): that
+  loads libvips, and the context must start without it.
 
 ## Repo notes
 

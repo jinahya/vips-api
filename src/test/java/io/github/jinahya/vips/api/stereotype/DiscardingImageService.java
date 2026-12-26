@@ -11,12 +11,18 @@ import java.util.UUID;
  * A test-only {@link ImageService} that reads and discards the content, and finds nothing, so the test host can start.
  */
 @Component
-class DiscardingImageService implements ImageService {
+class DiscardingImageService
+        implements ImageService {
 
     @Override
     public String create(final ImageContent content) throws IOException {
         content.content().transferTo(OutputStream.nullOutputStream());
         return UUID.randomUUID().toString();
+    }
+
+    @Override
+    public boolean exists(final String id) {
+        return false;
     }
 
     @Override

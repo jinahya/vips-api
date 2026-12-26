@@ -41,8 +41,18 @@ project, `lopcode/vips-ffm`.
   Spring itself brings in `reactor-core`, `micrometer-observation`, `commons-logging` and `jspecify`.
 * Lombok *1.18.48* (`provided`, compile time only), wired into `maven-compiler-plugin` as an
   `annotationProcessorPaths` entry, because JDK 23+ no longer runs processors found on the class path by default.
+* `tools.jackson.core:jackson-databind` *3.1.9* (`provided`, Jackson 3, brings `jackson-annotations` 2.21): binds
+  operation parameters; the host's Jackson is used at run time (Spring MVC needs it for JSON anyway).
+* `io.swagger.core.v3:swagger-annotations` *3.0.0* (`provided`): OpenAPI annotations on the controllers, ignored at
+  run time unless the host uses springdoc.
 * `jakarta.validation-api` *3.1.1* (`provided`): the module carries constraint annotations only; the host application
   brings the API and a provider (e.g. `spring-boot-starter-validation`) at run time.
+* Tests that need libvips (`*IT`) run in Docker, never against a libvips installed on a developer's machine:
+  `docker compose run --rm it` builds `docker/it/Dockerfile` (`maven:3.9-eclipse-temurin-25-noble` plus Ubuntu's
+  `libvips42`, 8.15.1) and runs `mvn -Pfailsafe verify -Dvips.required=true`. Without libvips the `*IT` tests are skipped;
+  with `vips.required` they fail instead.
+* Test dependencies also include `springdoc-openapi-starter-webmvc-ui` *3.3.1* (a Boot starter, so test only): the test
+  host serves `/v3/api-docs` and `/swagger-ui.html`.
 * Test dependencies: `spring-boot-starter-webmvc`, `spring-boot-starter-validation`, `spring-boot-starter-test`,
   `spring-boot-starter-webmvc-test`. The test host enables virtual threads (`src/test/resources/application.properties`).
 * maven-enforcer rules: Maven 3.9+, Java 25+; banned `app.photofox.vips-ffm` (D1) and `io.github.ghosthack` (D2);
@@ -700,14 +710,15 @@ Superseded by <<status>> (next steps). The earlier Gradle multi-project plan was
 | D1 | Use `com.lopcode.vips-ffm:vips-ffm-core` (currently 1.11.2). Exclude or reject `app.photofox.vips-ffm:vips-ffm-core` (relocated old group) and do not use `io.github.ghosthack:libvips-ffm*`. See <<central>>. | 2026-12-25
 | D2 | The module depends *only* on `vips-ffm-core`. It bundles no native libraries (libvips, glib, gobject, or codec libraries) and pulls in no artifact that does. The application or its runtime environment (OS package, Docker image, Homebrew) provides libvips. The module documents the requirement, fails fast with a clear message when libvips cannot be loaded, and offers the `vipsffm.libpath.*` overrides as properties. | 2026-12-25
 | D3 | Build: a single Maven module, `io.github.jinahya:vips-api`, base package `io.github.jinahya.vips.api`. Remote `git@github.com:jinahya/vips-api.git`, branch `main`. | 2026-12-25
-| D4 | No Java classes in `src/main` until the module API is agreed. | 2026-12-25
-| D5 | Main depends on Spring Framework artifacts (plus vips-ffm) only. _Amended:_ `slf4j-api` is also allowed, as the logging facade (Lombok's `@Slf4j`); the host supplies the binding. Spring Boot is for testing only; the `@SpringBootApplication` class lives in `src/test/java`. Enforced by maven-enforcer. | 2026-12-25
+| D4 | No Java classes in `src/main` until the module API is agreed. _Lifted:_ the API is agreed as D7 (image resources + an operations endpoint); main code now exists, including the first libvips-backed operation (`thumbnail`). | 2026-12-25
+| D5 | Main depends on Spring Framework artifacts (plus vips-ffm) only. _Amended:_ `slf4j-api` is also allowed, as the logging facade (Lombok's `@Slf4j`); the host supplies the binding. `jackson-databind` (Jackson 3) is allowed as `provided`: the host supplies it at run time. Spring Boot is for testing only; the `@SpringBootApplication` class lives in `src/test/java`. Enforced by maven-enforcer. | 2026-12-25
 | D6 | The web stack is *Spring MVC*: main depends on `spring-webmvc`; hosts are expected to run on virtual threads (`spring.threads.virtual.enabled=true`). Request bodies are taken as the request's `InputStream`; the core (`ImageService`) is blocking and stack-neutral. WebFlux was tried and reverted: vips work is blocking native code confined to one thread, so WebFlux only added offloading and `DataBuffer` release obligations. A WebFlux adapter can be added later if a reactive host needs one (bridge with `DataBufferUtils.subscriberInputStream` on `boundedElastic()`). | 2026-12-25
+| D7 | The web API: images are resources (`/images`, `/images/{id}`: create from a raw body or an HTML form, read, update, delete), and every processing step is an *operation* created at `POST /images/{imageId}/operations` with `{"type": "...", "parameters": {...}}`. An operation is a resource (`201 Created`, located at `/images/{imageId}/operations/{operationId}`, body = its current state); its type decides synchronous or asynchronous processing, and clients read its `status` (`PENDING`/`RUNNING`/`SUCCEEDED`/`FAILED`) and its ordered `results` (new image ids). Operation types are beans implementing `ImageOperationType<P>` (name, parameters record, sync/async, apply), so host applications add their own (e.g. splitting a tall product page); `thumbnail` is built in. Parameters are bound with the host's Jackson (strict: unknown properties fail) and validated before the operation is created. | 2026-12-26
 |===
 
 == Open questions
 
-* *The user's view of the web application* (<<web-views>>): pending; ask first.
+* *The user's view of the web application* (<<web-views>>): settled by D7 (resources + an operations endpoint).
 * Module API: which input types (bytes, `Path`, `InputStream`, `Resource`, S3)? Which operations in the first version?
   Operation records or a fluent builder?
 * Which libvips version must production support? That decides between distribution packages (8.15 on Ubuntu 24.04; HEIC

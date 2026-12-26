@@ -1,0 +1,15 @@
+# Runs the whole build (unit tests and *IT) in a container with libvips: `docker compose run --rm it`
+services:
+  it:
+    build: docker/it
+    working_dir: /workspace
+    volumes:
+      - .:/workspace:ro                    # the sources, read-only
+      - it-target:/workspace/target        # build output stays in a volume, not in the host's target/
+      - m2:/root/.m2                       # downloaded dependencies, kept between runs
+    # -Pfailsafe: also run the *IT tests; -Dvips.required=true: a missing libvips fails the *IT tests instead of skipping them
+    command: ["mvn", "-B", "-ntp", "-Pfailsafe", "verify", "-Dvips.required=true"]
+
+volumes:
+  it-target:
+  m2:

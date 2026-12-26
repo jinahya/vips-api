@@ -2,6 +2,14 @@ package io.github.jinahya.vips.api.web.bind;
 
 import io.github.jinahya.vips.api.stereotype.ImageContent;
 import io.github.jinahya.vips.api.stereotype.ImageService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Positive;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +39,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
+@Tag(name = "images", description = "Images: create (raw body or HTML form), read, replace, delete.")
 @RestController
 @RequestMapping(path = {'/' + ImagesController.REQUEST_MAPPING_PATH})
 @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
@@ -40,11 +49,11 @@ class ImagesController {
     static final String REQUEST_MAPPING_PATH = "images";
 
     // -----------------------------------------------------------------------------------------------------------------
-    static final String PATH_NAME_ID = "id";
+    static final String PATH_NAME_IMAGE_ID = "id";
 
-    static final String PATH_PATTERN_ID = ".+";
+    static final String PATH_PATTERN_IMAGE_ID = ".+";
 
-    static final String PATH_SEGMENT_ID = '{' + PATH_NAME_ID + ':' + PATH_PATTERN_ID + '}';
+    static final String PATH_SEGMENT_IMAGE_ID = '{' + PATH_NAME_IMAGE_ID + ':' + PATH_PATTERN_IMAGE_ID + '}';
 
     // -----------------------------------------------------------------------------------------------------------------
 
@@ -58,13 +67,6 @@ class ImagesController {
 
     private static final MediaType IMAGE = new MediaType("image");
 
-    /**
-     * Returns the specified declared media type as a hint for {@link ImageContent#type()}.
-     *
-     * @param declared the declared media type; may be {@code null}.
-     * @return {@code null} (unknown) when {@code declared} is {@code null} or {@code application/octet-stream};
-     * {@code declared}'s {@code type/subtype}, without parameters, otherwise.
-     */
     /**
      * Reduces the specified client-supplied file name to a safe base name: directories (either separator) and control
      * characters are removed.
@@ -107,6 +109,13 @@ class ImagesController {
         return declared == null || MediaType.APPLICATION_OCTET_STREAM.equalsTypeAndSubtype(declared);
     }
 
+    /**
+     * Returns the specified declared media type as a hint for {@link ImageContent#type()}.
+     *
+     * @param declared the declared media type; may be {@code null}.
+     * @return {@code null} (unknown) when {@code declared} is {@code null} or {@code application/octet-stream};
+     *         {@code declared}'s {@code type/subtype}, without parameters, otherwise.
+     */
     private static @Nullable String hint(final @Nullable MediaType declared) {
         if (unknown(declared)) {
             return null;
@@ -132,16 +141,16 @@ class ImagesController {
     }
 
     /**
-     * Returns the location of the image identified by the specified identifier: the current request's URI, without
-     * its query string, followed by {@code /{id}}. Callable only on the request thread.
+     * Returns the location of the image identified by the specified identifier: the current request's URI, without its
+     * query string, followed by {@code /{id}}. Callable only on the request thread.
      *
      * @param id the identifier of the image.
      * @return the location of the image.
      */
     private static URI location(final String id) {
-        // the regex of PATH_SEGMENT_ID ({id:.+}) is ignored on expand
+        // the regex of PATH_SEGMENT_IMAGE_ID ({id:.+}) is ignored on expand
         return ServletUriComponentsBuilder.fromCurrentRequestUri()
-                .path('/' + PATH_SEGMENT_ID).buildAndExpand(id)
+                .path('/' + PATH_SEGMENT_IMAGE_ID).buildAndExpand(id)
                 .toUri();
     }
 
@@ -156,27 +165,52 @@ class ImagesController {
      * memory stays bounded regardless of the upload size. The stream is handed, unread, to
      * {@link ImageService#create(ImageContent)}, which reads it on this (request) thread.
      * <p>
-     * The declared type is only a hint: clients that don't know the type may send {@code application/octet-stream}
-     * or no {@value HttpHeaders#CONTENT_TYPE} at all, and the service detects the actual type.
+     * The declared type is only a hint: clients that don't know the type may send {@code application/octet-stream} or
+     * no {@value HttpHeaders#CONTENT_TYPE} at all, and the service detects the actual type.
      *
-     * @param contentType   the value of the {@value HttpHeaders#CONTENT_TYPE} header; {@code null} when absent.
-     * @param contentLength the value of the {@value HttpHeaders#CONTENT_LENGTH} header; {@code null} when absent (e.g.
-     *                      chunked transfer).
+     * @param contentType        the value of the {@value HttpHeaders#CONTENT_TYPE} header; {@code null} when absent.
+     * @param contentLength      the value of the {@value HttpHeaders#CONTENT_LENGTH} header; {@code null} when absent
+     *                           (e.g. chunked transfer).
      * @param contentDisposition the value of the {@value HttpHeaders#CONTENT_DISPOSITION} header, whose
-     *                      {@code filename} (if any) names the image, e.g. {@code attachment; filename="a.png"};
-     *                      {@code null} when absent.
-     * @param body          the raw request body.
+     *                           {@code filename} (if any) names the image, e.g. {@code attachment; filename="a.png"};
+     *                           {@code null} when absent.
+     * @param body               the raw request body.
      * @return a {@code 201 Created} response with the location of the created image.
      * @throws IOException if an I/O error occurs.
      */
-    @PostMapping(consumes = {"image/*", MediaType.APPLICATION_OCTET_STREAM_VALUE}) // also matches no Content-Type
+    @Operation(
+            summary = "Create an image",
+            description = """
+                    From the raw request body (streamed), or from an HTML form upload (`multipart/form-data`, part                     `image`). The declared type is only a hint: send `application/octet-stream` (or no                     `Content-Type`) when unknown.""",
+            requestBody = @RequestBody(
+                    required = true,
+                    content = {
+                            @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")),
+                            @Content(mediaType = MediaType.APPLICATION_OCTET_STREAM_VALUE,
+                                     schema = @Schema(type = "string", format = "binary"))
+                    }
+            ),
+            responses = {
+                    @ApiResponse(responseCode = "201", description = "Created.",
+                                 headers = @Header(name = HttpHeaders.LOCATION,
+                                                   description = "The location of the created image.")),
+                    @ApiResponse(responseCode = "400", description = "Empty (`Content-Length: 0`, or an empty part).",
+                                 content = @Content),
+                    @ApiResponse(responseCode = "415", description = "Not an image type.", content = @Content)
+            }
+    )
+    @PostMapping(consumes = {"image/*", MediaType.APPLICATION_OCTET_STREAM_VALUE})
+    // also matches no Content-Type
     ResponseEntity<Void> createOne(
+            @Parameter(hidden = true)
             @RequestHeader(value = HttpHeaders.CONTENT_TYPE, required = false) final @Nullable MediaType contentType,
+            @Parameter(hidden = true)
             @Positive
             @RequestHeader(value = HttpHeaders.CONTENT_LENGTH, required = false) final @Nullable Long contentLength,
+            @Parameter(description = "Optional; its `filename` names the image, e.g. `attachment; filename=\"a.png\"`.")
             @RequestHeader(value = HttpHeaders.CONTENT_DISPOSITION, required = false)
             final @Nullable String contentDisposition,
-            final InputStream body)
+            @Parameter(hidden = true) final InputStream body)
             throws IOException {
         final var id = imageService.create(new ImageContent(
                 hint(contentType), contentLength, filenameOfContentDisposition(contentDisposition), body));
@@ -196,12 +230,16 @@ class ImagesController {
      *
      * @param image the {@value #PART_NAME_IMAGE} part.
      * @return a {@code 201 Created} response with the location of the created image; {@code 400 Bad Request} when the
-     * part is empty; {@code 415 Unsupported Media Type} when the part's type is malformed, or neither an image type nor
-     * {@code application/octet-stream}.
+     *         part is empty; {@code 415 Unsupported Media Type} when the part's type is malformed, or neither an image
+     *         type nor {@code application/octet-stream}.
      * @throws IOException if an I/O error occurs.
      */
+    @Operation(summary = "Create an image")
     @PostMapping(consumes = {MediaType.MULTIPART_FORM_DATA_VALUE})
-    ResponseEntity<Void> createOne(@RequestPart(PART_NAME_IMAGE) final MultipartFile image) throws IOException {
+    ResponseEntity<Void> createOne(
+            @Parameter(description = "The image file, e.g. from `<input type=\"file\" name=\"image\">`.")
+            @RequestPart(PART_NAME_IMAGE) final MultipartFile image)
+            throws IOException {
         if (image.isEmpty()) { // e.g. a form submitted with no file chosen (browsers send an empty octet-stream part)
             return ResponseEntity.badRequest().build();
         }
@@ -232,20 +270,37 @@ class ImagesController {
      * <p>
      * The response carries {@code X-Content-Type-Options: nosniff}, so browsers never second-guess the stored type.
      * Should the service return no (or a malformed) type, despite its contract, {@code application/octet-stream} is
-     * sent. A stored
-     * file name is sent as {@code Content-Disposition: inline; filename=...}, so a saved download keeps its name.
+     * sent. A stored file name is sent as {@code Content-Disposition: inline; filename=...}, so a saved download keeps
+     * its name.
      *
      * @param id the identifier of the image.
      * @return a {@code 200 OK} response with the image, or {@code 404 Not Found} when no image is identified by
      *         {@code id}.
      * @throws IOException if an I/O error occurs.
      */
-    @GetMapping(
-            path = {
-                    '/' + PATH_SEGMENT_ID
+    @Operation(
+            summary = "Read an image",
+            responses = {
+                    @ApiResponse(responseCode = "200", description = "The image, in its stored type.",
+                                 content = @Content(mediaType = "image/*",
+                                                    schema = @Schema(type = "string", format = "binary")),
+                                 headers = {
+                                         @Header(name = HttpHeaders.CONTENT_DISPOSITION,
+                                                 description = "`inline; filename=...` when a file name is stored."),
+                                         @Header(name = "X-Content-Type-Options", description = "`nosniff`.")
+                                 }),
+                    @ApiResponse(responseCode = "404", description = "No such image.", content = @Content)
             }
     )
-    ResponseEntity<InputStreamResource> readOne(@PathVariable(PATH_NAME_ID) final String id) throws IOException {
+    @GetMapping(
+            path = {
+                    '/' + PATH_SEGMENT_IMAGE_ID
+            }
+    )
+    ResponseEntity<InputStreamResource> readOne(
+            @Parameter(description = "The identifier of the image.")
+            @PathVariable(PATH_NAME_IMAGE_ID) final String id)
+            throws IOException {
         return imageService.read(id)
                 .map(content -> {
                     final var builder = ResponseEntity.ok()
@@ -271,19 +326,38 @@ class ImagesController {
      * <p>
      * The body is streamed, and its declared type is only a hint, as in {@code createOne}.
      *
-     * @param id            the identifier of the image.
-     * @param contentType   the value of the {@value HttpHeaders#CONTENT_TYPE} header; {@code null} when absent.
-     * @param contentLength the value of the {@value HttpHeaders#CONTENT_LENGTH} header; {@code null} when absent (e.g.
-     *                      chunked transfer).
+     * @param id                 the identifier of the image.
+     * @param contentType        the value of the {@value HttpHeaders#CONTENT_TYPE} header; {@code null} when absent.
+     * @param contentLength      the value of the {@value HttpHeaders#CONTENT_LENGTH} header; {@code null} when absent
+     *                           (e.g. chunked transfer).
      * @param contentDisposition the value of the {@value HttpHeaders#CONTENT_DISPOSITION} header, whose
-     *                      {@code filename} (if any) names the image; {@code null} when absent.
-     * @param body          the raw request body.
+     *                           {@code filename} (if any) names the image; {@code null} when absent.
+     * @param body               the raw request body.
      * @return a {@code 204 No Content} response, or {@code 404 Not Found} when no image is identified by {@code id}.
      * @throws IOException if an I/O error occurs.
      */
+    @Operation(
+            summary = "Replace an image",
+            description = "With the raw request body (streamed); the declared type is only a hint, as for creation.",
+            requestBody = @RequestBody(
+                    required = true,
+                    content = {
+                            @Content(mediaType = "image/*", schema = @Schema(type = "string", format = "binary")),
+                            @Content(mediaType = MediaType.APPLICATION_OCTET_STREAM_VALUE,
+                                     schema = @Schema(type = "string", format = "binary"))
+                    }
+            ),
+            responses = {
+                    @ApiResponse(responseCode = "204", description = "Replaced."),
+                    @ApiResponse(responseCode = "400", description = "Empty (`Content-Length: 0`).",
+                                 content = @Content),
+                    @ApiResponse(responseCode = "404", description = "No such image.", content = @Content),
+                    @ApiResponse(responseCode = "415", description = "Not an image type.", content = @Content)
+            }
+    )
     @PutMapping(
             path = {
-                    '/' + PATH_SEGMENT_ID
+                    '/' + PATH_SEGMENT_IMAGE_ID
             },
             consumes = {
                     "image/*",
@@ -291,13 +365,17 @@ class ImagesController {
             }
     )
     ResponseEntity<Void> updateOne(
-            @PathVariable(PATH_NAME_ID) final String id,
+            @Parameter(description = "The identifier of the image.")
+            @PathVariable(PATH_NAME_IMAGE_ID) final String id,
+            @Parameter(hidden = true)
             @RequestHeader(value = HttpHeaders.CONTENT_TYPE, required = false) final @Nullable MediaType contentType,
+            @Parameter(hidden = true)
             @Positive
             @RequestHeader(value = HttpHeaders.CONTENT_LENGTH, required = false) final @Nullable Long contentLength,
+            @Parameter(description = "Optional; its `filename` names the image.")
             @RequestHeader(value = HttpHeaders.CONTENT_DISPOSITION, required = false)
             final @Nullable String contentDisposition,
-            final InputStream body)
+            @Parameter(hidden = true) final InputStream body)
             throws IOException {
         final var updated = imageService.update(id, new ImageContent(
                 hint(contentType), contentLength, filenameOfContentDisposition(contentDisposition), body));
@@ -316,12 +394,20 @@ class ImagesController {
      * @return a {@code 204 No Content} response.
      * @throws IOException if an I/O error occurs.
      */
+    @Operation(
+            summary = "Delete an image",
+            description = "Idempotent: `204` whether or not the image existed.",
+            responses = @ApiResponse(responseCode = "204", description = "Deleted, or there was no such image.")
+    )
     @DeleteMapping(
             path = {
-                    '/' + PATH_SEGMENT_ID
+                    '/' + PATH_SEGMENT_IMAGE_ID
             }
     )
-    ResponseEntity<Void> deleteOne(@PathVariable(PATH_NAME_ID) final String id) throws IOException {
+    ResponseEntity<Void> deleteOne(
+            @Parameter(description = "The identifier of the image.")
+            @PathVariable(PATH_NAME_IMAGE_ID) final String id)
+            throws IOException {
         if (!imageService.delete(id)) {
             log.debug("no image to delete; id: {}", id);
         }

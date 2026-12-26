@@ -30,11 +30,20 @@ public interface ImageService {
     String create(@Valid @NotNull ImageContent content) throws IOException;
 
     /**
+     * Tells whether an image is identified by the specified identifier.
+     *
+     * @param id the identifier of the image.
+     * @return {@code true} when an image is identified by {@code id}; {@code false} otherwise.
+     * @throws IOException if an I/O error occurs.
+     */
+    boolean exists(@NotBlank String id) throws IOException;
+
+    /**
      * Reads the image identified by the specified identifier.
      * <p>
      * The type of the returned content is the detected (stored) type, never {@code null}. The stream of the returned
-     * content is open: the caller must close it. It must not depend on anything confined to
-     * this call (e.g. a vips-ffm arena).
+     * content is open: the caller must close it. It must not depend on anything confined to this call (e.g. a vips-ffm
+     * arena).
      *
      * @param id the identifier of the image.
      * @return an optional of the content of the image; empty when no image is identified by {@code id}.

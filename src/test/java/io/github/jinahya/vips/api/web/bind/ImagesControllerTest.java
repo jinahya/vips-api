@@ -1,7 +1,7 @@
 package io.github.jinahya.vips.api.web.bind;
 
-import io.github.jinahya.vips.api.stereotype.ImageService;
 import io.github.jinahya.vips.api.stereotype.ImageContent;
+import io.github.jinahya.vips.api.stereotype.ImageService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -167,7 +167,8 @@ class ImagesControllerTest {
             }
         };
         given(imageService.read("some.id"))
-                .willReturn(Optional.of(new ImageContent(MediaType.IMAGE_PNG_VALUE, (long) bytes.length, null, stream)));
+                .willReturn(
+                        Optional.of(new ImageContent(MediaType.IMAGE_PNG_VALUE, (long) bytes.length, null, stream)));
         assertThat(mvc.get().uri("/images/some.id"))
                 .hasStatusOk()
                 .hasContentType(MediaType.IMAGE_PNG)
@@ -302,7 +303,8 @@ class ImagesControllerTest {
             type.set(i.<ImageContent>getArgument(1).type());
             return true;
         });
-        assertThat(mvc.put().uri("/images/some.id").contentType(MediaType.APPLICATION_OCTET_STREAM).content(new byte[1]))
+        assertThat(
+                mvc.put().uri("/images/some.id").contentType(MediaType.APPLICATION_OCTET_STREAM).content(new byte[1]))
                 .hasStatus(HttpStatus.NO_CONTENT);
         assertThat(type.get()).isNull();
     }
