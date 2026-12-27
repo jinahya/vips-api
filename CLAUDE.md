@@ -35,6 +35,8 @@ repository `https://maven.pkg.github.com/jinahya/*`; the Docker build works with
   libvips-backed ones extend `stereotype.intrinsic.VipsImageOperationType` and implement `process` (see the built-in
   `*OperationType`s). Parameter records implement `OutputParameters` (`format`, `quality`) and hold no vips-ffm types.
   Parameter checks that need the image (e.g. a crop inside it) throw `IllegalArgumentException` from `process`.
+  Types that need more stored images (e.g. `composite`'s overlay) override `inputs(P)` and the 4-argument `process`.
+  Colours are `#RRGGBB[AA]` strings (`OutputParameters.COLOR_PATTERN`), turned into band values by `VipsImages.pixel`.
 - **D5: main scope depends only on Spring Framework artifacts plus `vips-ffm-core` and `slf4j-api`** (the facade only;
   never a binding such as logback). Spring Boot is test-scope only;
   the `@SpringBootApplication` host lives in `src/test/java`. maven-enforcer fails the build otherwise.
@@ -74,6 +76,9 @@ repository `https://maven.pkg.github.com/jinahya/*`; the Docker build works with
   `vips_operation_block_set` for per-loader unblocking.
 - Requires `--enable-native-access=ALL-UNNAMED` (already set in surefire's `argLine`). Auto-init happens on first load
   of `Vips`/`VipsHelper`/`VipsInvoker` (`-Dvipsffm.autoinit=false` disables it).
+- vips-ffm is generated from libvips 8.19, but the Docker ITs (and Ubuntu 24.04) run 8.15: a `VImage` method can be
+  missing at run time (e.g. `addalpha` is 8.16+; use `VipsImages.addAlpha`), and its `VipsError` has an empty message.
+  Encoding keeps only the ICC profile (`keep`, 8.15+). TIFF can't be written to a stream (`tiffsaveBuffer` instead).
 - Tests that touch libvips are `*IT` classes, `@EnabledIf("io.github.jinahya.vips.api.Libvips#available")` (see
   `ThumbnailOperationTypeIT`), run by failsafe in the `failsafe` profile only (the sibling projects' convention). Run them
   in Docker (above), not by installing libvips on a machine. Where libvips is missing they are skipped, unless

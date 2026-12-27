@@ -1,6 +1,7 @@
 package io.github.jinahya.vips.api.stereotype.intrinsic;
 
 import app.photofox.vipsffm.VImage;
+import app.photofox.vipsffm.VipsOption;
 import app.photofox.vipsffm.enums.VipsAngle;
 import io.github.jinahya.vips.api.stereotype.ImageService;
 import org.springframework.stereotype.Component;
@@ -33,6 +34,11 @@ class RotateOperationType
                 default -> image.rot(VipsAngle.ANGLE_D270);
             });
         }
-        return List.of(image.rotate(angle));
+        final var background = parameters.background();
+        if (background == null) {
+            return List.of(image.rotate(angle));
+        }
+        final var source = VipsImages.alphaFor(image, background);
+        return List.of(source.rotate(angle, VipsOption.ArrayDouble("background", VipsImages.pixel(source, background))));
     }
 }

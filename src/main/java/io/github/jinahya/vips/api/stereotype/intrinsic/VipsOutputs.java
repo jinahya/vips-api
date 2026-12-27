@@ -1,10 +1,15 @@
 package io.github.jinahya.vips.api.stereotype.intrinsic;
 
+import app.photofox.vipsffm.VCustomTarget;
 import app.photofox.vipsffm.VImage;
 import app.photofox.vipsffm.VipsOption;
 import org.jspecify.annotations.Nullable;
 
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.foreign.Arena;
+import java.lang.foreign.ValueLayout;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
@@ -16,6 +21,8 @@ final class VipsOutputs {
 
     static final String DEFAULT_FORMAT = "image/jpeg";
 
+    private static final String TIFF = "image/tiff";
+
     /**
      * Supported output formats: media type to libvips' save suffix (also the file extension).
      */
@@ -24,10 +31,17 @@ final class VipsOutputs {
             "image/png", ".png",
             "image/webp", ".webp",
             "image/avif", ".avif",
-            "image/gif", ".gif"
+            "image/heif", ".heic",
+            "image/gif", ".gif",
+            TIFF, ".tif"
     );
 
-    private static final Set<String> LOSSLESS = Set.of("image/png", "image/gif");
+    private static final Set<String> LOSSLESS = Set.of("image/png", "image/gif", TIFF);
+
+    /**
+     * libvips' {@code VIPS_FOREIGN_KEEP_ICC}: of all the metadata, savers keep only the ICC profile (libvips 8.15+).
+     */
+    private static final int KEEP_ICC = 1 << 3;
 
     /**
      * Returns the output format: the requested one, else the source's when supported, else {@value #DEFAULT_FORMAT}.
@@ -70,18 +84,46 @@ final class VipsOutputs {
     }
 
     /**
-     * Encodes the specified image, without metadata (e.g. GPS), in the specified format; call inside the
-     * {@code Vips.run} the image belongs to.
+     * Encodes the specified image in the specified format, keeping only its ICC profile (so colours stay right) and no
+     * other metadata (e.g. EXIF with GPS); call inside the {@code Vips.run} the image belongs to.
      */
-    static byte[] encode(final VImage image, final String format, final @Nullable Integer quality) {
+    static void encode(final Arena arena, final VImage image, final String format, final @Nullable Integer quality,
+                       final OutputStream output) throws IOException {
         final var options = new ArrayList<VipsOption>();
-        options.add(VipsOption.Boolean("strip", true));
+        options.add(VipsOption.Enum("keep", KEEP_ICC)); // a flags argument; libvips takes it as an int
         if (quality != null && !LOSSLESS.contains(format)) {
             options.add(VipsOption.Int("Q", quality));
         }
-        final var output = new ByteArrayOutputStream();
-        image.writeToStream(output, suffix(format), options.toArray(VipsOption[]::new));
-        return output.toByteArray();
+        if (TIFF.equals(format)) {
+            // libtiff seeks while writing, which a stream target can't do
+            output.write(image.tiffsaveBuffer(options.toArray(VipsOption[]::new)).getBytes());
+            return;
+        }
+        // writeToStream closes its stream. Keep ownership in storage and never throw through an FFM upcall.
+        final var failure = new AtomicReference<Throwable>();
+        final var target = new VCustomTarget(arena, data -> {
+            if (failure.get() != null) {
+                return -1;
+            }
+            try {
+                output.write(data.toArray(ValueLayout.JAVA_BYTE));
+                return data.byteSize();
+            } catch (final Throwable t) {
+                failure.compareAndSet(null, t);
+                return -1;
+            }
+        }, () -> failure.get() == null ? 0 : -1);
+        try {
+            image.writeToTarget(target, suffix(format), options.toArray(VipsOption[]::new));
+        } finally {
+            switch (failure.get()) {
+                case null -> { }
+                case IOException e -> throw e;
+                case RuntimeException e -> throw e;
+                case Error e -> throw e;
+                default -> throw new IOException(failure.get());
+            }
+        }
     }
 
     private VipsOutputs() {

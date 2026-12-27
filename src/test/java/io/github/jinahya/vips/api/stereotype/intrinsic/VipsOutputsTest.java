@@ -19,6 +19,8 @@ class VipsOutputsTest {
     void suffix_ofSupportedFormats() {
         assertThat(VipsOutputs.suffix("image/jpeg")).isEqualTo(".jpg");
         assertThat(VipsOutputs.suffix("image/avif")).isEqualTo(".avif");
+        assertThat(VipsOutputs.suffix("image/heif")).isEqualTo(".heic");
+        assertThat(VipsOutputs.suffix("image/tiff")).isEqualTo(".tif");
         assertThatThrownBy(() -> VipsOutputs.suffix("image/bmp")).isInstanceOf(IllegalArgumentException.class);
     }
 

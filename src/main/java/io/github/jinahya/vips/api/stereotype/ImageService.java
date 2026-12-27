@@ -3,9 +3,12 @@ package io.github.jinahya.vips.api.stereotype;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import org.jspecify.annotations.Nullable;
 import org.springframework.validation.annotation.Validated;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Optional;
 
 /**
@@ -28,6 +31,45 @@ public interface ImageService {
      * @throws IOException if an I/O error occurs.
      */
     String create(@Valid @NotNull ImageContent content) throws IOException;
+
+    /**
+     * Creates one image. Invoke the writer once on the calling thread, own and close its stream, and publish
+     * only after both writing and finalization succeed. Discard partial writes on failure. Never retain the writer.
+     * Override to stream directly into staged storage. The default bridges to the input API via a temporary file.
+     *
+     * @param type the encoded media type
+     * @param filename the optional display name
+     * @param writer the synchronous encoder
+     * @return the created image identifier
+     * @throws IOException if encoding or storage fails
+     */
+    default String create(@NotBlank String type, @Nullable String filename, @NotNull ImageWriter writer)
+            throws IOException {
+        final var file = Files.createTempFile("vips-api-", ".img");
+        Throwable failure = null;
+        try {
+            try (var output = new BufferedOutputStream(Files.newOutputStream(file))) {
+                writer.writeTo(output);
+            }
+            try (var input = Files.newInputStream(file)) {
+                return create(new ImageContent(type, Files.size(file), filename, input));
+            }
+        } catch (final Throwable t) {
+            failure = t;
+            throw t;
+        } finally {
+            try {
+                Files.deleteIfExists(file);
+            } catch (final IOException e) {
+                if (failure != null) {
+                    failure.addSuppressed(e);
+                } else {
+                    System.getLogger(ImageService.class.getName()).log(
+                            System.Logger.Level.WARNING, "Could not remove staged image " + file, e);
+                }
+            }
+        }
+    }
 
     /**
      * Tells whether an image is identified by the specified identifier.

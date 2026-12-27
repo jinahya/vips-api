@@ -15,7 +15,7 @@ public interface OutputParameters {
     /**
      * The regular expression of the supported output formats.
      */
-    String FORMAT_PATTERN = "image/(jpeg|png|webp|avif|gif)";
+    String FORMAT_PATTERN = "image/(jpeg|png|webp|avif|heif|gif|tiff)";
 
     /**
      * The maximum width and height, in pixels, of an image an operation enlarges (e.g. {@code thumbnail} with
@@ -24,8 +24,15 @@ public interface OutputParameters {
     int MAX_DIMENSION = 8192;
 
     /**
+     * The regular expression of colours: {@code #RRGGBB}, or {@code #RRGGBBAA} with an alpha ({@code 00} is
+     * transparent, {@code FF} opaque), in hexadecimal digits of either case.
+     */
+    String COLOR_PATTERN = "#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?";
+
+    /**
      * Returns the output media type, one of {@code image/jpeg}, {@code image/png}, {@code image/webp},
-     * {@code image/avif} and {@code image/gif}.
+     * {@code image/avif}, {@code image/heif}, {@code image/gif} and {@code image/tiff}. AVIF and HEIF need the matching
+     * libheif encoder plugin (e.g. {@code libheif-plugin-aomenc}, {@code libheif-plugin-x265}) where libvips runs.
      *
      * @return the output media type; {@code null} for the source's format when it is one of those, {@code image/jpeg}
      * otherwise.
@@ -37,7 +44,7 @@ public interface OutputParameters {
      * Returns the output quality, {@code 1}..{@code 100}, for lossy formats.
      *
      * @return the output quality; {@code null} for the format's default. Ignored by lossless formats ({@code image/png},
-     * {@code image/gif}).
+     * {@code image/gif}, {@code image/tiff}).
      */
     @Nullable
     Integer quality();

@@ -4,7 +4,7 @@
 :sectnums:
 :source-highlighter: rouge
 :icons: font
-:revdate: 2026-12-25
+:revdate: 2026-12-27
 
 [abstract]
 This document looks at two upstream projects, https://github.com/libvips/libvips[libvips/libvips] and
@@ -19,17 +19,80 @@ project, `lopcode/vips-ffm`.
 
 [cols="1,3",options="header"]
 |===
-| Item | State (2026-12-25)
+| Item | State (2026-12-27)
 
-| Repository | `git@github.com:jinahya/vips-api.git`, branch `main`
+| Repository | `git@github.com:jinahya/vips-api.git`; work happens on `develop`, `main` is the release branch
 | Coordinates | `io.github.jinahya:vips-api:0.0.1-SNAPSHOT`, single-module Maven project (`pom.xml`)
 | Base package | `io.github.jinahya.vips.api`
-| Main code | *None yet, on purpose.* `src/main/java` must stay empty until the module API is agreed (D4).
-| Test code | `src/test/java/io/github/jinahya/vips/api/VipsApiApplication.java` (`@SpringBootApplication`, test-only host) and `VipsApiApplicationTest` (`@SpringBootTest` context-loads test)
-| Build | `mvn verify` passes on JDK 27 / Maven 3.10.3. libvips is *not* installed on the author's machine; no test touches libvips yet.
+| Main code | The agreed web API (D7) is implemented: image resources, operation resources and twenty-one libvips-backed operation types (<<impl>>). D4 is lifted.
+| Test code | A `@SpringBootApplication` test host (`VipsApiApplication`), MockMvc controller tests, an OpenAPI smoke test, and `*IT` tests that run real libvips in Docker
+| Build | `mvn verify` passes without libvips (the `*IT` tests are skipped). `docker compose run --rm it` runs them against libvips 8.15.1.
 | Documents | `VIPS.asciidoc` (this file) and `VIPS-operations.asciidoc` (generated appendix, included at the end)
 | Tools | `tools/gen_ops.py`, the generator for `VIPS-operations.asciidoc`
 |===
+
+[[impl]]
+=== What is implemented
+
+[cols="1,3",options="header"]
+|===
+| Area | State
+
+| `stereotype` (core, stack-neutral)
+| `ImageService` (interface only, `@Validated`, blocking): `create`, `exists`, `read`, `update`, `delete` on `ImageContent`
+  (`type`, `length`, `filename`, a streamed `InputStream`). *Main has no implementation*: the host supplies the bean
+  (tests use `InMemoryImageService` and `DiscardingImageService`).
+  The `create(type, filename, ImageWriter)` overload runs the encoder on the calling thread. Its default
+  implementation stages the output in a temporary file and passes the exact length to `create(ImageContent)`.
+  Hosts can override it to stream to staged storage. Storage closes the stream and publishes each image only
+  after encoding and finalization succeed. On failure it discards that partial image.
+  `ImageOperationType<P>` (name, parameters type, sync/async, `apply` → result image ids), `ImageOperation` (record:
+  id, image id, type, parameters, `ImageOperationStatus`, results, error, timestamps), `ImageOperationService` and its
+  `@Service` `DefaultImageOperationService`: operations kept in a `ConcurrentHashMap` (lost on restart, never evicted),
+  asynchronous types run on a virtual-thread-per-task executor, failures recorded as `FAILED` with the exception message.
+
+| `stereotype.intrinsic` (libvips)
+| `VipsImageOperationType<P extends OutputParameters>`: reads the source image, then in one `Vips.run` loads it
+  (`newFromSource` + `autorot`), calls the subclass's `process` (→ `List<VImage>`, at most `MAX_OUTPUTS` = 100), encodes
+  each output with `VipsOutputs` and stores it through `ImageService.create`. For streamable formats a
+  `VCustomTarget` writes chunks to the storage stream and reports write failures after the native call returns.
+  A type that needs more stored images (e.g.
+  an overlay) names them in `inputs(P)`; they are loaded in the same `Vips.run` and passed to
+  `process(arena, image, inputs, P)`. `VipsOutputs`: output formats `image/jpeg|png|webp|avif|heif|gif|tiff` (default:
+  the source's format if supported, else JPEG), only the ICC profile kept (`keep=icc`, libvips 8.15+; no EXIF/XMP/IPTC),
+  `Q` for lossy formats, derived file names; TIFF is encoded to a buffer (libtiff seeks). `VipsImages`: colours
+  (`#RRGGBB[AA]` → one value per band), header fields, alpha handling. Shared enums `Gravity` and `Extend`.
+  Twenty-one `@Component` types, each with a parameters record:
+
+  * geometry: `thumbnail`, `resize`, `rotate` (optional `background`), `flip`, `crop`, `smartcrop`, `trim`, `pad`,
+    `canvas`, `split` (asynchronous)
+  * colour and tone: `grayscale`, `colourspace` (sRGB, B_W, CMYK, RGB16, GREY16), `icc` (built-in `srgb`/`p3`/`cmyk`
+    only, with intent), `adjust` (brightness, contrast, saturation, hue, gamma), `invert`, `flatten`
+  * filters: `blur`, `sharpen`
+  * composition: `composite` (another stored image as overlay: gravity, offset, opacity, blend mode)
+  * encoding only: `convert`
+
+| `web.bind` (Spring MVC)
+| `ImagesController` at `/images`: `POST` with a raw `image/*` or `application/octet-stream` body, `POST`
+  `multipart/form-data` (HTML forms), `GET /images/{id}` (streams the stored content with its type), `PUT`, `DELETE`.
+  Content types are lenient hints; file names come from `Content-Disposition` or the form part.
+  `ImageOperationsController` at `/images/{imageId}/operations`: `POST {"type", "parameters"}` → `201 Created` with
+  `Location` and the operation; `GET .../{operationId}` → `200` with `Retry-After: 1` while not terminal. Parameters are
+  bound with the host's Jackson mapper rebuilt strict (unknown properties fail, case-insensitive enums) and validated
+  with the host's `Validator`, if any; problems are `400` `ProblemDetail`s, unknown images/operations `404`. Both
+  controllers carry swagger annotations.
+
+| Tests
+| `ImagesControllerTest`, `ImageOperationsControllerTest` (MockMvc, no libvips), `VipsOutputsTest`, `OpenApiTest`,
+  `VipsApiApplicationTest`; `ThumbnailOperationTypeIT` and `IntrinsicOperationTypesIT` (real libvips, sample JPEGs in
+  `src/test/resources/images`), gated by `Libvips#available`.
+|===
+
+Not implemented yet (from the design below): encoder options beyond `Q` (`lossless`, `effort`; they would add a
+component to every parameters record), JXL output (blocked as untrusted), an image-info endpoint, admission control (`VipsTemplate`-style semaphore), configuration
+properties, per-loader unblocking of untrusted operations, decompression-bomb limits (`max-pixels`), `fail-on` on load,
+an `@RestControllerAdvice` mapping `VipsError` to 415/422/500, an operation-type catalogue endpoint, persistence and
+retention of operations, health and metrics, and a CI workflow.
 
 === The pom at a glance
 
@@ -49,7 +112,7 @@ project, `lopcode/vips-ffm`.
   brings the API and a provider (e.g. `spring-boot-starter-validation`) at run time.
 * Tests that need libvips (`*IT`) run in Docker, never against a libvips installed on a developer's machine:
   `docker compose run --rm it` builds `docker/it/Dockerfile` (`maven:3.9-eclipse-temurin-25-noble` plus Ubuntu's
-  `libvips42`, 8.15.1) and runs `mvn -Pfailsafe verify -Dvips.required=true`. Without libvips the `*IT` tests are skipped;
+  `libvips42`, 8.15.1, and libheif's `aomenc`/`x265` encoder plugins for AVIF/HEIF output) and runs `mvn -Pfailsafe verify -Dvips.required=true`. Without libvips the `*IT` tests are skipped;
   with `vips.required` they fail instead.
 * Test dependencies also include `springdoc-openapi-starter-webmvc-ui` *3.3.1* (a Boot starter, so test only): the test
   host serves `/v3/api-docs` and `/swagger-ui.html`.
@@ -62,34 +125,42 @@ project, `lopcode/vips-ffm`.
 
 === How to work on it
 
-* Build and test: `mvn verify`.
-* Run the test host: start `VipsApiApplication` (in `src/test/java`) from the IDE. No Maven run goal is configured yet.
-* Tests that touch images need libvips: `brew install vips` (macOS) or `apt install libvips42` (Debian/Ubuntu). On
-  macOS, also set `DYLD_LIBRARY_PATH=/opt/homebrew/lib` or the `vipsffm.libpath.*.override` system properties.
-* Re-render the documents: `asciidoctor VIPS.asciidoc` (renders with no warnings at the time of writing).
+* Build and test: `mvn verify` (tests that need libvips are skipped).
+* Tests that need libvips: `docker compose run --rm it`. Nothing native is installed on the developer's machine.
+* Run the test host: start `VipsApiApplication` (in `src/test/java`) from the IDE and open `/swagger-ui.html`. No Maven
+  run goal is configured. Processing images in the host needs libvips on that machine.
+* New operation: a parameters record implementing `OutputParameters` (no vips-ffm types; constraint annotations for
+  checks that need no image) and a `@Component` extending `VipsImageOperationType` that implements `process`. Checks
+  that need the image throw `IllegalArgumentException` from `process`. Add a case to `IntrinsicOperationTypesIT` and
+  valid/invalid parameter cases to `ImageOperationsControllerTest`.
+* vips-ffm is generated from libvips 8.19, but the tests run 8.15: a method that exists in vips-ffm may be missing at
+  run time (e.g. `addalpha`, 8.16; use `VipsImages.addAlpha`). Only the Docker ITs catch this.
+* Re-render the documents: `asciidoctor VIPS.asciidoc`.
 
 === Where the conversation stands
 
-The discussion moved through these steps. The next session should pick up at the last one.
-
 . Analysed libvips and vips-ffm (this document, <<operations>>, <<central>>).
 . Chose `com.lopcode` coordinates (D1) and "no bundled natives" (D2).
-. Shifted the focus from an *application* to a *Spring module*. The module's request model is
-  *image data + operations + parameters → output* (<<module-model>>).
-. Created the Maven project with Spring-only main dependencies and Spring Boot for tests (D3 to D5).
-. *Open:* the user said they had not yet looked at what vips-ffm exposes and wants "a different point of view
-  regarding the web application". A summary of vips-ffm's public API (<<vipsffm-api>>) and a candidate alternative, a
-  generic operation gateway (<<web-views>>), were offered. The user has not yet confirmed or described their view. *Ask
-  them before writing main code.*
+. Shifted the focus from an *application* to a *Spring module* (<<module-model>>), and created the Maven project with
+  Spring-only main dependencies and Spring Boot for tests (D3 to D5).
+. Chose Spring MVC on virtual threads after trying WebFlux (D6).
+. Agreed the web API: image resources plus operation resources (D7), which settled <<web-views>> and lifted D4.
+. Implemented images CRUD, the operations endpoint, the `thumbnail` operation, OpenAPI docs and Docker-based ITs; then
+  ten more operation types on the shared `VipsImageOperationType` base.
+. Added the rest of the operations an image service needs (<<operations>> table): `pad`, `canvas`, `flatten`, `trim`,
+  `colourspace`, `icc`, `adjust`, `invert`, `composite` (multi-input), a `rotate` background, and HEIF/TIFF output.
 
 === Next steps (proposed, none started)
 
-. Settle the user's view of the web API (<<web-views>>): curated endpoints, a generic operation gateway, or something
-  else.
-. Agree the module API: input types, operation set, API style (records or fluent builder), output.
-. Only then add main classes: properties and setup (`EnvironmentPostProcessor` for library paths), lifecycle, a
-  `VipsTemplate`-style executor with a concurrency limit, operations, and web-layer support.
-. Add a CI workflow with libvips installed, and integration tests that process real images.
+. Admission control: bound concurrent `Vips.run` calls (semaphore with a timeout → `503` + `Retry-After`).
+. Input hardening: `max-pixels` from the header before decoding, `fail-on`, keep untrusted loaders blocked; error
+  mapping (`VipsError` → 415/422/500) in a `@RestControllerAdvice`.
+. Configuration: a `@Configuration`/`@EnableVips`-style entry point and properties (limits, library-path overrides).
+. Operations: a catalogue endpoint (`GET` the registered types and their parameter schemas), retention/eviction of
+  finished operations, and a pluggable store.
+. A CI workflow that runs `docker compose run --rm it`.
+. Encoder options (`lossless`, `effort`): decide the shape first, a component on every parameters record or a nested
+  `output` object (a breaking change to the request JSON).
 
 == Upstream snapshot
 
@@ -402,18 +473,28 @@ designs below (properties, `VipsTemplate`, lifecycle, service) still apply. With
 [source]
 ----
 vips-api/
-├── pom.xml                         # io.github.jinahya:vips-api
-├── src/main/java/                  # empty for now (D4); package io.github.jinahya.vips.api
+├── pom.xml                              # io.github.jinahya:vips-api
+├── compose.yaml, docker/it/Dockerfile   # `docker compose run --rm it`: *IT tests with libvips 8.15.1
+├── src/main/java/io/github/jinahya/vips/api/
+│   ├── stereotype/                      # ImageService, ImageContent, ImageOperation*, DefaultImageOperationService
+│   │   └── intrinsic/                   # VipsImageOperationType, VipsOutputs, OutputParameters, 11 operation types
+│   └── web/bind/                        # ImagesController, ImageOperationsController
 ├── src/test/java/io/github/jinahya/vips/api/
-│   ├── VipsApiApplication.java     # @SpringBootApplication test host (D5)
-│   └── VipsApiApplicationTest.java
-├── tools/gen_ops.py                # regenerates VIPS-operations.asciidoc
+│   ├── VipsApiApplication.java          # @SpringBootApplication test host (D5)
+│   ├── Libvips.java                     # `available()` for @EnabledIf on *IT tests
+│   ├── stereotype/...                   # DiscardingImageService, InMemoryImageService, *IT, TestImages
+│   └── web/bind/...                     # MockMvc controller tests
+├── src/test/resources/images/           # sample JPEGs for the ITs
+├── tools/gen_ops.py                     # regenerates VIPS-operations.asciidoc
 ├── VIPS.asciidoc
 └── VIPS-operations.asciidoc
 ----
 
 [[module-model]]
 === Module request model
+
+NOTE: Early proposal. As implemented (D7), operations are applied one per request to a stored image, each producing new
+images; there is no in-process pipeline API yet. The principles below still hold.
 
 The module is a library that other Spring code calls: a web controller, a batch job or a message consumer. A request has
 three parts plus a result:
@@ -453,8 +534,8 @@ operation (`Function<VImage, VImage>`) may run custom vips-ffm code inside the s
 | Risk | Small surface, easy to secure | Large surface; needs a strict policy, and untrusted loaders stay blocked
 |===
 
-The user wants "a different point of view regarding the web application" and has not described it yet. Confirm
-before choosing.
+_Settled by D7:_ neither. Images are resources and operations are resources created per image; operation types are
+hand-written beans (curated, typed, validated) behind one generic endpoint.
 
 === Configuration properties
 
@@ -607,6 +688,9 @@ a truncated body instead of a clean 4xx/5xx. Default to in-memory encoding, and 
 
 === HTTP API (vips-api-app)
 
+NOTE: Superseded by D7 (see <<impl>> for the implemented endpoints). The content-type and error-mapping guidance below
+still applies; the error mapping is not implemented yet.
+
 [cols="1,2,3",options="header"]
 |===
 | Method | Path | Behaviour
@@ -689,12 +773,13 @@ from source in a builder stage.
 
 == Testing strategy
 
-* *Unit:* `ImageSpec` validation and option mapping, with no native code.
-* *Integration (`@SpringBootTest` + MockMvc):* real libvips. Feed sample images (JPEG, PNG, WebP, HEIC, a truncated
+* *Implemented:* MockMvc controller tests with stub services (no libvips), and `*IT` tests of every operation type
+  against real libvips in Docker (`docker compose run --rm it`, D2-compatible: nothing native on the host).
+* *Unit:* parameter validation and option mapping, with no native code.
+* *Integration (`@SpringBootTest` + MockMvc):* real libvips, end to end through the controllers (not yet). Feed sample images (JPEG, PNG, WebP, HEIC, a truncated
   JPEG, a decompression bomb) and assert status, dimensions and output format, decoding the output again with
   `VImage.newFromBytes`.
-* *Container:* run the same suite inside the Dockerfile above (Testcontainers or CI job) so the packaged libvips version
-  is the one being tested.
+* *Container:* done for the `*IT` tests (`docker/it/Dockerfile`); still to be wired into CI.
 * *Load:* use k6 or Gatling against `/thumbnail` to tune `max-concurrent-jobs` × `VIPS_CONCURRENCY` against p99 latency
   and RSS.
 
@@ -713,14 +798,15 @@ Superseded by <<status>> (next steps). The earlier Gradle multi-project plan was
 | D4 | No Java classes in `src/main` until the module API is agreed. _Lifted:_ the API is agreed as D7 (image resources + an operations endpoint); main code now exists, including the first libvips-backed operation (`thumbnail`). | 2026-12-25
 | D5 | Main depends on Spring Framework artifacts (plus vips-ffm) only. _Amended:_ `slf4j-api` is also allowed, as the logging facade (Lombok's `@Slf4j`); the host supplies the binding. `jackson-databind` (Jackson 3) is allowed as `provided`: the host supplies it at run time. Spring Boot is for testing only; the `@SpringBootApplication` class lives in `src/test/java`. Enforced by maven-enforcer. | 2026-12-25
 | D6 | The web stack is *Spring MVC*: main depends on `spring-webmvc`; hosts are expected to run on virtual threads (`spring.threads.virtual.enabled=true`). Request bodies are taken as the request's `InputStream`; the core (`ImageService`) is blocking and stack-neutral. WebFlux was tried and reverted: vips work is blocking native code confined to one thread, so WebFlux only added offloading and `DataBuffer` release obligations. A WebFlux adapter can be added later if a reactive host needs one (bridge with `DataBufferUtils.subscriberInputStream` on `boundedElastic()`). | 2026-12-25
-| D7 | The web API: images are resources (`/images`, `/images/{id}`: create from a raw body or an HTML form, read, update, delete), and every processing step is an *operation* created at `POST /images/{imageId}/operations` with `{"type": "...", "parameters": {...}}`. An operation is a resource (`201 Created`, located at `/images/{imageId}/operations/{operationId}`, body = its current state); its type decides synchronous or asynchronous processing, and clients read its `status` (`PENDING`/`RUNNING`/`SUCCEEDED`/`FAILED`) and its ordered `results` (new image ids). Operation types are beans implementing `ImageOperationType<P>` (name, parameters record, sync/async, apply), so host applications add their own. Built in (`stereotype.intrinsic`, on the base class `VipsImageOperationType`: load, `process`, encode and store each output, all in one `Vips.run`): `thumbnail`, `convert`, `resize`, `rotate`, `flip`, `crop`, `smartcrop`, `split` (asynchronous, up to 100 results), `blur`, `sharpen`, `grayscale`; each also takes `format` and `quality`. Parameters are bound with the host's Jackson (strict: unknown properties fail) and validated before the operation is created. | 2026-12-26
+| D7 | The web API: images are resources (`/images`, `/images/{id}`: create from a raw body or an HTML form, read, update, delete), and every processing step is an *operation* created at `POST /images/{imageId}/operations` with `{"type": "...", "parameters": {...}}`. An operation is a resource (`201 Created`, located at `/images/{imageId}/operations/{operationId}`, body = its current state); its type decides synchronous or asynchronous processing, and clients read its `status` (`PENDING`/`RUNNING`/`SUCCEEDED`/`FAILED`) and its ordered `results` (new image ids). Operation types are beans implementing `ImageOperationType<P>` (name, parameters record, sync/async, apply), so host applications add their own. Built in (`stereotype.intrinsic`, on the base class `VipsImageOperationType`: load, `process`, encode and store each output, all in one `Vips.run`): `thumbnail`, `convert`, `resize`, `rotate`, `flip`, `crop`, `smartcrop`, `trim`, `pad`, `canvas`, `split` (asynchronous, up to 100 results), `blur`, `sharpen`, `grayscale`, `colourspace`, `icc`, `adjust`, `invert`, `flatten`, `composite` (takes a second stored image, loaded in the same `Vips.run`); each also takes `format` and `quality`. Parameters are bound with the host's Jackson (strict: unknown properties fail) and validated before the operation is created. | 2026-12-26
 |===
 
 == Open questions
 
 * *The user's view of the web application* (<<web-views>>): settled by D7 (resources + an operations endpoint).
-* Module API: which input types (bytes, `Path`, `InputStream`, `Resource`, S3)? Which operations in the first version?
-  Operation records or a fluent builder?
+* Module API: settled for now by D7 (streamed `ImageContent` in, operation types as beans with parameter records).
+  Open: should a production `ImageService` implementation (file system, S3) ship with the module, or stay host-supplied?
+* Should operations chain (a pipeline in one `Vips.run`) rather than store each intermediate image?
 * Which libvips version must production support? That decides between distribution packages (8.15 on Ubuntu 24.04; HEIC
   blocked as untrusted with old libheif) and a source build of 8.19.
 * Should the module be published (Maven Central under `io.github.jinahya`)?

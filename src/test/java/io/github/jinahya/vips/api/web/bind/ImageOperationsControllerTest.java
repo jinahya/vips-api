@@ -275,7 +275,27 @@ class ImageOperationsControllerTest {
             """
             {"type": "sharpen", "parameters": {}}""",
             """
-            {"type": "grayscale"}"""
+            {"type": "grayscale"}""",
+            """
+            {"type": "rotate", "parameters": {"angle": 30, "background": "#ffffff80", "format": "image/tiff"}}""",
+            """
+            {"type": "pad", "parameters": {"top": 10, "extend": "mirror"}}""",
+            """
+            {"type": "canvas", "parameters": {"width": 800, "height": 600, "gravity": "north_east", "background": "#000000"}}""",
+            """
+            {"type": "flatten", "parameters": {"background": "#00FF00", "format": "image/heif"}}""",
+            """
+            {"type": "trim", "parameters": {"threshold": 20}}""",
+            """
+            {"type": "colourspace", "parameters": {"space": "cmyk"}}""",
+            """
+            {"type": "icc", "parameters": {"profile": "p3", "intent": "perceptual"}}""",
+            """
+            {"type": "adjust", "parameters": {"brightness": 1.1, "contrast": 1.2, "saturation": 0, "hue": -30, "gamma": 0.8}}""",
+            """
+            {"type": "invert"}""",
+            """
+            {"type": "composite", "parameters": {"overlay": "logo", "gravity": "south_east", "x": -10, "y": -10, "opacity": 0.5, "mode": "multiply"}}"""
     })
     void createOne_404_builtInTypesAcceptValidParameters(final String content) throws Exception {
         given(imageService.exists("none")).willReturn(false);
@@ -316,9 +336,41 @@ class ImageOperationsControllerTest {
             """
             {"type": "sharpen", "parameters": {"sigma": 0.01}}""",
             """
-            {"type": "grayscale", "parameters": {"format": "image/tiff"}}""",
+            {"type": "grayscale", "parameters": {"format": "image/bmp"}}""",
             """
-            {"type": "grayscale", "parameters": {"colour": false}}"""
+            {"type": "grayscale", "parameters": {"colour": false}}""",
+            """
+            {"type": "rotate", "parameters": {"angle": 30, "background": "white"}}""",
+            """
+            {"type": "pad", "parameters": {"top": -1}}""",
+            """
+            {"type": "pad", "parameters": {"extend": "black"}}""",
+            """
+            {"type": "canvas", "parameters": {"width": 8193, "height": 10}}""",
+            """
+            {"type": "canvas", "parameters": {"width": 10, "height": 10, "gravity": "middle"}}""",
+            """
+            {"type": "flatten", "parameters": {"background": "#fff"}}""",
+            """
+            {"type": "trim", "parameters": {"threshold": 256}}""",
+            """
+            {"type": "colourspace", "parameters": {}}""",
+            """
+            {"type": "colourspace", "parameters": {"space": "lab"}}""",
+            """
+            {"type": "icc", "parameters": {"profile": "/etc/passwd"}}""",
+            """
+            {"type": "adjust", "parameters": {"brightness": -1}}""",
+            """
+            {"type": "adjust", "parameters": {"gamma": 0}}""",
+            """
+            {"type": "adjust", "parameters": {"hue": 361}}""",
+            """
+            {"type": "composite", "parameters": {}}""",
+            """
+            {"type": "composite", "parameters": {"overlay": "logo", "opacity": 1.5}}""",
+            """
+            {"type": "composite", "parameters": {"overlay": "logo", "mode": "clear"}}"""
     })
     void createOne_400_builtInTypesRejectInvalidParameters(final String content) {
         assertThat(mvc.post().uri("/images/img/operations").contentType(MediaType.APPLICATION_JSON).content(content))
